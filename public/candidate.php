@@ -1,43 +1,188 @@
 <?php
+require_once __DIR__ . '/../config/bootstrap.php';
+require_role(['admin', 'staff']);
 
-require_once __DIR__ . '/../config/connect.php';
+// Determine user role
+$current_user_role = $_SESSION['role'] ?? null;
+$current_user_id = null;
+if ($current_user_role === 'admin' && isset($_SESSION['admin_id'])) {
+    $current_user_id = $_SESSION['admin_id'];
+} elseif ($current_user_role === 'staff' && isset($_SESSION['staff_id'])) {
+    $current_user_id = $_SESSION['staff_id'];
+}
+
+function submitPendingRequest(PDO $pdo, $action, $table, $targetId, array $data, $userId) {
+    $stmt = $pdo->prepare("INSERT INTO pending_requests (action_type, target_table, target_id, request_data, requested_by, status, created_at) VALUES (:action_type, :target_table, :target_id, :request_data, :requested_by, 'pending', NOW())");
+    $stmt->execute([
+        'action_type' => $action,
+        'target_table' => $table,
+        'target_id' => $targetId,
+        'request_data' => json_encode($data),
+        'requested_by' => $userId
+    ]);
+}
 
 // Initialize variables
 $editing_candidate = null;
+$error_message = '';
 
 // Fetch data
-$students = $pdo->query("SELECT student_id, first_name, middle_name, last_name FROM student ORDER BY last_name")->fetchAll();
-$positions = $pdo->query("SELECT position_id, position_name FROM positions ORDER BY position_name")->fetchAll();
+$students = $pdo->query("SELECT student_id, first_name, middle_name, last_name, school_year FROM student ORDER BY last_name")->fetchAll();
+$positions = $pdo->query("SELECT position_id, position_name FROM positions")->fetchAll(PDO::FETCH_ASSOC);
+$order_map = [
+    'president' => 1,
+    'vice president' => 2,
+    'senator' => 3,
+    'governor' => 4,
+    'vice governor' => 5
+];
+usort($positions, function ($a, $b) use ($order_map) {
+    $a_key = strtolower(trim($a['position_name']));
+    $b_key = strtolower(trim($b['position_name']));
+    $a_order = $order_map[$a_key] ?? 99;
+    $b_order = $order_map[$b_key] ?? 99;
+    if ($a_order === $b_order) {
+        return strcasecmp($a['position_name'], $b['position_name']);
+    }
+    return $a_order <=> $b_order;
+});
 $parties = $pdo->query("SELECT party_id, party_name FROM party ORDER BY party_name")->fetchAll();
-$elections = $pdo->query("SELECT election_id, name, start_at, end_at FROM election ORDER BY start_at DESC")->fetchAll();
+$elections = $pdo->query("SELECT election_id, name, start_at, end_at, school_year FROM election ORDER BY start_at DESC")->fetchAll();
 
 $defaultPhoto = '/uploads/default.png';
 
 // 🔹 Handle Promote or Edit Candidate
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    // Initialize photo_url based on context
-    if (isset($_POST['edit_candidate']) && !empty($_POST['current_photo'])) {
-        $photo_url = $_POST['current_photo']; // Use current photo when editing
-    } else {
-        $photo_url = $defaultPhoto; // Use default only for new candidates
+    verify_csrf();
+    $student_id = $_POST['student_id'];
+    $position_id = $_POST['position_id'];
+    $party_id = $_POST['party_id'];
+    $election_id = $_POST['election_id'];
+    $platform_text = $_POST['platform_text'];
+    $approved = isset($_POST['approved']) ? 1 : 0;
+    
+    // Get student and election school years for validation
+    $student_school_year = '';
+    $election_school_year = '';
+    
+    // Get student's school year
+    foreach ($students as $student) {
+        if ($student['student_id'] == $student_id) {
+            $student_school_year = $student['school_year'];
+            break;
+        }
+    }
+    
+    // Get election's school year
+    foreach ($elections as $election) {
+        if ($election['election_id'] == $election_id) {
+            $election_school_year = $election['school_year'];
+            break;
+        }
+    }
+    
+    // 🔹 DUPLICATE PREVENTION: Check for duplicate candidate (same student + same election)
+    if (isset($_POST['promote'])) {
+        $check_stmt = $pdo->prepare("SELECT COUNT(*) FROM candidate WHERE student_id = ? AND election_id = ?");
+        $check_stmt->execute([$student_id, $election_id]);
+        $exists = $check_stmt->fetchColumn();
+        
+        if ($exists > 0) {
+            $error_message = "This student is already a candidate in this election! A student cannot be promoted to multiple positions in the same election.";
+        }
+        
+        // 🔹 SCHOOL YEAR VALIDATION: Check if student's school year matches election's school year
+        if (empty($error_message)) {
+            if ($student_school_year !== $election_school_year) {
+                $error_message = "Cannot promote student! The student is registered for school year <strong>$student_school_year</strong> but the election is for school year <strong>$election_school_year</strong>. Students can only be promoted in elections of the same school year.";
+            }
+        }
+    }
+    
+    // 🔹 DUPLICATE PREVENTION: Check for duplicate candidate when editing (exclude current candidate)
+    if (isset($_POST['edit_candidate'])) {
+        $candidate_id = $_POST['candidate_id'];
+        $check_stmt = $pdo->prepare("SELECT COUNT(*) FROM candidate WHERE student_id = ? AND election_id = ? AND candidate_id != ?");
+        $check_stmt->execute([$student_id, $election_id, $candidate_id]);
+        $exists = $check_stmt->fetchColumn();
+        
+        if ($exists > 0) {
+            $error_message = "This student is already a candidate in this election! A student cannot be promoted to multiple positions in the same election.";
+        }
+        
+        // 🔹 SCHOOL YEAR VALIDATION: Check if student's school year matches election's school year
+        if (empty($error_message)) {
+            if ($student_school_year !== $election_school_year) {
+                $error_message = "Cannot update candidate! The student is registered for school year <strong>$student_school_year</strong> but the election is for school year <strong>$election_school_year</strong>. Students can only be promoted in elections of the same school year.";
+            }
+        }
     }
 
-    // Handle file upload only if a new file was selected
-    if (!empty($_FILES['photo']['name']) && $_FILES['photo']['error'] === UPLOAD_ERR_OK) {
-        // ✅ Adjusted to save into /public/uploads/
-        $targetDir = __DIR__ . '/../public/uploads/';
+    // Prevent multiple candidates from the same party for the same position/election
+    if (empty($error_message)) {
+        if (isset($_POST['edit_candidate'])) {
+            $party_stmt = $pdo->prepare("SELECT COUNT(*) FROM candidate WHERE party_id = ? AND position_id = ? AND election_id = ? AND candidate_id != ?");
+            $party_stmt->execute([$party_id, $position_id, $election_id, $candidate_id]);
+        } else {
+            $party_stmt = $pdo->prepare("SELECT COUNT(*) FROM candidate WHERE party_id = ? AND position_id = ? AND election_id = ?");
+            $party_stmt->execute([$party_id, $position_id, $election_id]);
+        }
+        $party_exists = $party_stmt->fetchColumn();
+        if ($party_exists > 0) {
+            $error_message = "This party already has a candidate for this position in the selected election.";
+        }
+    }
 
-        // Ensure the folder exists
-        if (!is_dir($targetDir)) {
-            mkdir($targetDir, 0755, true);
+    // If no duplicate error and school year matches, proceed with file upload and database operation
+    if (empty($error_message)) {
+        // Initialize photo_url based on context
+        if (isset($_POST['edit_candidate']) && !empty($_POST['current_photo'])) {
+            $photo_url = $_POST['current_photo']; // Use current photo when editing
+        } else {
+            $photo_url = $defaultPhoto; // Use default only for new candidates
         }
 
-        $fileName = time() . '_' . basename($_FILES['photo']['name']);
-        $targetFilePath = $targetDir . $fileName;
-        $fileType = strtolower(pathinfo($targetFilePath, PATHINFO_EXTENSION));
-        $allowedTypes = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+        // Handle file upload only if a new file was selected
+        if (!empty($_FILES['photo']['name'])) {
+            // Reject any upload that did not complete cleanly
+            if ($_FILES['photo']['error'] !== UPLOAD_ERR_OK) {
+                echo "<script>alert('File upload failed. Please try again.'); window.history.back();</script>";
+                exit;
+            }
 
-        if (in_array($fileType, $allowedTypes)) {
+            // Reject files larger than 5 MB
+            if ($_FILES['photo']['size'] > 5 * 1024 * 1024) {
+                echo "<script>alert('File too large. Maximum allowed size is 5 MB.'); window.history.back();</script>";
+                exit;
+            }
+
+            // ✅ Adjusted to save into /public/uploads/
+            $targetDir = __DIR__ . '/../public/uploads/';
+
+            // Ensure the folder exists
+            if (!is_dir($targetDir)) {
+                mkdir($targetDir, 0755, true);
+            }
+
+            // Verify the real MIME type of the uploaded file
+            $finfo = new finfo(FILEINFO_MIME_TYPE);
+            $mime = $finfo->file($_FILES['photo']['tmp_name']);
+            $allowedMimes = [
+                'image/jpeg' => 'jpg',
+                'image/png'  => 'png',
+                'image/gif'  => 'gif',
+                'image/webp' => 'webp'
+            ];
+
+            if (!isset($allowedMimes[$mime])) {
+                echo "<script>alert('Invalid file type. Allowed: JPG, JPEG, PNG, GIF, WEBP.'); window.history.back();</script>";
+                exit;
+            }
+
+            // Generate a safe random filename; extension comes from the MIME mapping
+            $fileName = 'cand_' . bin2hex(random_bytes(8)) . '.' . $allowedMimes[$mime];
+            $targetFilePath = $targetDir . $fileName;
+
             if (move_uploaded_file($_FILES['photo']['tmp_name'], $targetFilePath)) {
                 // ✅ Use web-accessible URL path
                 $photo_url = '/uploads/' . $fileName;
@@ -45,66 +190,97 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 echo "<script>alert('Failed to move uploaded file. Check folder permissions.'); window.history.back();</script>";
                 exit;
             }
-        } else {
-            echo "<script>alert('Invalid file type. Allowed: JPG, JPEG, PNG, GIF, WEBP.'); window.history.back();</script>";
-            exit;
+        }
+
+        if (isset($_POST['promote'])) {
+            if ($current_user_role === 'staff') {
+                $data = [
+                    'student_id' => $student_id,
+                    'position_id' => $position_id,
+                    'party_id' => $party_id,
+                    'election_id' => $election_id,
+                    'platform_text' => $platform_text,
+                    'photo_url' => $photo_url,
+                    'approved' => $approved
+                ];
+                submitPendingRequest($pdo, 'create', 'candidate', null, $data, $current_user_id);
+                echo "<script>alert('Candidate promotion request submitted for admin approval.'); window.location='?page=candidates';</script>";
+                exit;
+            } else {
+                $stmt = $pdo->prepare("INSERT INTO candidate (student_id, position_id, party_id, election_id, platform_text, photo_url, approved)
+                                       VALUES (?, ?, ?, ?, ?, ?, ?)");
+                $stmt->execute([$student_id, $position_id, $party_id, $election_id, $platform_text, $photo_url, $approved]);
+                echo "<script>alert('Candidate successfully promoted!'); window.location='?page=candidates';</script>";
+                exit;
+            }
+        }
+
+        if (isset($_POST['edit_candidate'])) {
+            $candidate_id = $_POST['candidate_id'];
+            if ($current_user_role === 'staff') {
+                $data = [
+                    'student_id' => $student_id,
+                    'position_id' => $position_id,
+                    'party_id' => $party_id,
+                    'election_id' => $election_id,
+                    'platform_text' => $platform_text,
+                    'photo_url' => $photo_url,
+                    'approved' => $approved
+                ];
+                submitPendingRequest($pdo, 'update', 'candidate', $candidate_id, $data, $current_user_id);
+                echo "<script>alert('Candidate update request submitted for admin approval.'); window.location='?page=candidates';</script>";
+                exit;
+            } else {
+                $stmt = $pdo->prepare("UPDATE candidate 
+                                       SET student_id=?, position_id=?, party_id=?, election_id=?, platform_text=?, photo_url=?, approved=? 
+                                       WHERE candidate_id=?");
+                $stmt->execute([$student_id, $position_id, $party_id, $election_id, $platform_text, $photo_url, $approved, $candidate_id]);
+                echo "<script>alert('Candidate updated successfully!'); window.location='?page=candidates';</script>";
+                exit;
+            }
         }
     }
-    // If no new file is uploaded during edit, $photo_url already contains the current_photo
-    // If no new file is uploaded during promote, $photo_url already contains the default
-
-    $student_id = $_POST['student_id'];
-    $position_id = $_POST['position_id'];
-    $party_id = $_POST['party_id'];
-    $election_id = $_POST['election_id'];
-    $platform_text = $_POST['platform_text'];
-    $approved = isset($_POST['approved']) ? 1 : 0;
-
-    if (isset($_POST['promote'])) {
-        $stmt = $pdo->prepare("INSERT INTO candidate (student_id, position_id, party_id, election_id, platform_text, photo_url, approved)
-                               VALUES (?, ?, ?, ?, ?, ?, ?)");
-        $stmt->execute([$student_id, $position_id, $party_id, $election_id, $platform_text, $photo_url, $approved]);
-        echo "<script>alert('Candidate successfully promoted!'); window.location='?page=candidates';</script>";
-        exit;
-    }
-
-    if (isset($_POST['edit_candidate'])) {
-        $candidate_id = $_POST['candidate_id'];
-        $stmt = $pdo->prepare("UPDATE candidate 
-                               SET student_id=?, position_id=?, party_id=?, election_id=?, platform_text=?, photo_url=?, approved=? 
-                               WHERE candidate_id=?");
-        $stmt->execute([$student_id, $position_id, $party_id, $election_id, $platform_text, $photo_url, $approved, $candidate_id]);
-        echo "<script>alert('Candidate updated successfully!'); window.location='?page=candidates';</script>";
-        exit;
-    }
 }
-
-// 🔹 Edit handler
+// Edit handler
 if (isset($_GET['edit'])) {
     $stmt = $pdo->prepare("SELECT * FROM candidate WHERE candidate_id=?");
     $stmt->execute([$_GET['edit']]);
     $editing_candidate = $stmt->fetch();
 }
 
-// 🔹 Delete handler
+// Delete handler
 if (isset($_GET['delete'])) {
-    $stmt = $pdo->prepare("DELETE FROM candidate WHERE candidate_id=?");
-    $stmt->execute([$_GET['delete']]);
-    echo "<script>alert('Candidate deleted successfully!'); window.location='?page=candidates';</script>";
-    exit;
+    verify_csrf();
+    if ($current_user_role === 'staff') {
+        submitPendingRequest($pdo, 'delete', 'candidate', $_GET['delete'], [], $current_user_id);
+        echo "<script>alert('Candidate deletion request submitted for admin approval.'); window.location='?page=candidates';</script>";
+        exit;
+    } else {
+        $stmt = $pdo->prepare("DELETE FROM candidate WHERE candidate_id=?");
+        $stmt->execute([$_GET['delete']]);
+        echo "<script>alert('Candidate deleted successfully!'); window.location='?page=candidates';</script>";
+        exit;
+    }
 }
 
-// 🔹 Toggle approval
+// Toggle approval
 if (isset($_GET['toggle_approval'])) {
+    verify_csrf();
     $id = $_GET['toggle_approval'];
-    $pdo->query("UPDATE candidate SET approved = IF(approved = 1, 0, 1) WHERE candidate_id = $id");
-    echo "<script>window.location='?page=candidates';</script>";
-    exit;
+    if ($current_user_role === 'staff') {
+        submitPendingRequest($pdo, 'update', 'candidate', $id, ['toggle_approval' => true], $current_user_id);
+        echo "<script>alert('Approval toggle request submitted for admin approval.'); window.location='?page=candidates';</script>";
+        exit;
+    } else {
+        $stmt = $pdo->prepare("UPDATE candidate SET approved = IF(approved = 1, 0, 1) WHERE candidate_id = ?");
+        $stmt->execute([(int)$id]);
+        echo "<script>window.location='?page=candidates';</script>";
+        exit;
+    }
 }
-
-// 🔹 Fetch all candidates
-$candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name, 
-                                  p.position_name, pr.party_name, e.name AS election_name
+// Fetch all candidates with school year information
+$candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name, s.school_year as student_school_year,
+                                  p.position_name, pr.party_name, e.name AS election_name, e.school_year as election_school_year
                            FROM candidate c
                            JOIN student s ON c.student_id = s.student_id
                            JOIN positions p ON c.position_id = p.position_id
@@ -152,6 +328,11 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
             border-left: 4px solid #22c55e;
         }
         .alert.danger {
+            background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
+            color: #991b1b;
+            border-left: 4px solid #dc2626;
+        }
+        .alert.error {
             background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
             color: #991b1b;
             border-left: 4px solid #dc2626;
@@ -384,6 +565,13 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
             box-shadow: 0 4px 15px rgba(74, 111, 165, 0.3);
         }
 
+        .submit-btn:disabled {
+            background: #9ca3af;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+
         .cancel-btn {
             width: 100%;
             padding: 14px 28px;
@@ -413,6 +601,45 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 16px;
+        }
+
+        /* School year validation styling */
+        .school-year-validation {
+            background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+            border: 1px solid #bae6fd;
+            border-radius: 8px;
+            padding: 12px 16px;
+            margin: 10px 0;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 14px;
+        }
+
+        .school-year-validation.valid {
+            background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);
+            border-color: #bbf7d0;
+            color: #166534;
+        }
+
+        .school-year-validation.invalid {
+            background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
+            border-color: #fecaca;
+            color: #991b1b;
+        }
+
+        .school-year-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px 8px;
+            background: #f0fdfa;
+            color: #0f766e;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 600;
+            border: 1px solid #99f6e4;
+            margin: 0 4px;
         }
 
         /* Candidates List */
@@ -632,11 +859,33 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
     </div>
 
     <div class="main-content">
-        <form class="form-card" method="POST" enctype="multipart/form-data">
+        <!-- Display Error Message -->
+        <?php if (!empty($error_message)): ?>
+            <div class="alert error">
+                <i class="fas fa-exclamation-triangle"></i>
+                <?= $error_message ?>
+            </div>
+        <?php endif; ?>
+
+        <form class="form-card" method="POST" enctype="multipart/form-data" id="candidateForm">
+            <?= csrf_field() ?>
             <h2>
                 <i class="fas fa-<?= $editing_candidate ? 'edit' : 'user-plus' ?>"></i>
                 <?= $editing_candidate ? 'Edit Candidate' : 'Promote Student to Candidate' ?>
             </h2>
+
+            <?php if ($current_user_role === 'staff'): ?>
+            <div style="background:#f0f4ff;border:1px solid #c7d2fe;color:#1e3a8a;padding:12px 14px;border-radius:10px;font-weight:600;margin-bottom:14px;display:flex;gap:10px;align-items:flex-start;">
+                <i class="fas fa-info-circle" style="margin-top:2px;"></i>
+                <span>As a staff member, your candidate creation and edits will be submitted for admin approval. No changes will apply until an admin approves.</span>
+            </div>
+            <?php endif; ?>
+
+            <!-- School Year Validation Notice -->
+            <div class="school-year-validation" id="schoolYearValidation">
+                <i class="fas fa-info-circle"></i>
+                <span>Students can only be promoted in elections of the same school year. A student cannot be a candidate for multiple positions in the same election.</span>
+            </div>
 
             <?php if ($editing_candidate): ?>
                 <input type="hidden" name="candidate_id" value="<?= $editing_candidate['candidate_id'] ?>">
@@ -651,28 +900,38 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
             <div class="form-row">
                 <div class="form-group">
                     <label><i class="fas fa-user"></i> Student</label>
-                    <select name="student_id" required>
+                    <select name="student_id" id="student_id" required>
                         <option value="">-- Choose Student --</option>
                         <?php foreach ($students as $s): ?>
                             <option value="<?= $s['student_id'] ?>" 
+                                data-school-year="<?= htmlspecialchars($s['school_year']) ?>"
                                 <?= ($editing_candidate && $editing_candidate['student_id'] == $s['student_id']) ? 'selected' : '' ?>>
                                 <?= htmlspecialchars($s['last_name'] . ", " . $s['first_name'] . " " . $s['middle_name']) ?>
+                                (<?= htmlspecialchars($s['school_year']) ?>)
                             </option>
                         <?php endforeach; ?>
                     </select>
+                    <div class="student-school-year" id="studentSchoolYear" style="margin-top: 5px; font-size: 12px; color: #6b7280; display: none;">
+                        School Year: <span class="school-year-badge" id="studentYearBadge"></span>
+                    </div>
                 </div>
                 <div class="form-group">
                     <label><i class="fas fa-vote-yea"></i> Election</label>
-                    <select name="election_id" required>
+                    <select name="election_id" id="election_id" required>
                         <option value="">-- Choose Election --</option>
                         <?php foreach ($elections as $e): ?>
                             <option value="<?= $e['election_id'] ?>"
+                                data-school-year="<?= htmlspecialchars($e['school_year']) ?>"
                                 <?= ($editing_candidate && $editing_candidate['election_id'] == $e['election_id']) ? 'selected' : '' ?>>
                                 <?= htmlspecialchars($e['name']) ?> 
                                 (<?= date('M j, Y', strtotime($e['start_at'])) ?> - <?= date('M j, Y', strtotime($e['end_at'])) ?>)
+                                - <?= htmlspecialchars($e['school_year']) ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
+                    <div class="election-school-year" id="electionSchoolYear" style="margin-top: 5px; font-size: 12px; color: #6b7280; display: none;">
+                        School Year: <span class="school-year-badge" id="electionYearBadge"></span>
+                    </div>
                 </div>
             </div>
 
@@ -730,7 +989,7 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
 
             <div class="button-group">
                 <?php if ($editing_candidate): ?>
-                    <button type="submit" name="edit_candidate" class="submit-btn">
+                    <button type="submit" name="edit_candidate" class="submit-btn" id="submitBtn">
                         <i class="fas fa-save"></i>
                         Update Candidate
                     </button>
@@ -739,7 +998,7 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
                         Cancel Edit
                     </a>
                 <?php else: ?>
-                    <button type="submit" name="promote" class="submit-btn">
+                    <button type="submit" name="promote" class="submit-btn" id="submitBtn">
                         <i class="fas fa-paper-plane"></i>
                         Promote to Candidate
                     </button>
@@ -759,19 +1018,38 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
                 </div>
             <?php else: ?>
                 <?php foreach ($candidates as $c): ?>
-                    <?php $photo_path = $c['photo_url'] ?: '../uploads/default.png'; ?>
+                    <?php 
+                    $photo_path = $c['photo_url'] ?: '../uploads/default.png';
+                    $school_year_match = $c['student_school_year'] === $c['election_school_year'];
+                    ?>
                     <div class="candidate-item">
                         <img class="cand-photo" src="<?= htmlspecialchars($photo_path) ?>" alt="Candidate Photo" onerror="this.src='../uploads/default.png'">
                         <div class="cand-info">
-                            <h4><?= htmlspecialchars($c['last_name'] . ", " . $c['first_name']) ?></h4>
+                            <h4>
+                                <?= htmlspecialchars($c['last_name'] . ", " . $c['first_name']) ?>
+                                <?php if (!$school_year_match): ?>
+                                    <span style="color: #dc2626; font-size: 12px;" title="School Year Mismatch">
+                                        <i class="fas fa-exclamation-triangle"></i>
+                                    </span>
+                                <?php endif; ?>
+                            </h4>
                             <p>
                                 <strong>Position:</strong> <?= htmlspecialchars($c['position_name']) ?> · 
                                 <strong>Party:</strong> <?= htmlspecialchars($c['party_name']) ?> · 
                                 <strong>Election:</strong> <?= htmlspecialchars($c['election_name']) ?>
                             </p>
+                            <p>
+                                <strong>Student SY:</strong> <span class="school-year-badge"><?= htmlspecialchars($c['student_school_year']) ?></span> · 
+                                <strong>Election SY:</strong> <span class="school-year-badge"><?= htmlspecialchars($c['election_school_year']) ?></span>
+                                <?php if (!$school_year_match): ?>
+                                    <span style="color: #dc2626; margin-left: 8px;">
+                                        <i class="fas fa-exclamation-circle"></i> School Year Mismatch
+                                    </span>
+                                <?php endif; ?>
+                            </p>
                             <p><?= nl2br(htmlspecialchars($c['platform_text'])) ?></p>
                         </div>
-                        <a href="?page=candidates&toggle_approval=<?= $c['candidate_id'] ?>" class="badge <?= $c['approved'] ? 'approved' : 'pending' ?>">
+                        <a href="?page=candidates&toggle_approval=<?= $c['candidate_id'] ?>&csrf_token=<?= csrf_token() ?>" class="badge <?= $c['approved'] ? 'approved' : 'pending' ?>">
                             <i class="fas fa-<?= $c['approved'] ? 'check-circle' : 'clock' ?>"></i>
                             <?= $c['approved'] ? 'Approved' : 'Pending' ?>
                         </a>
@@ -779,7 +1057,7 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
                             <a href="?page=candidates&edit=<?= $c['candidate_id'] ?>" class="action-btn edit">
                                 <i class="fas fa-edit"></i> Edit
                             </a>
-                            <a href="?page=candidates&delete=<?= $c['candidate_id'] ?>" 
+                            <a href="?page=candidates&delete=<?= $c['candidate_id'] ?>&csrf_token=<?= csrf_token() ?>" 
                             onclick="return confirm('Are you sure you want to delete this candidate?')" 
                             class="action-btn delete">
                                 <i class="fas fa-trash"></i> Delete
@@ -799,6 +1077,80 @@ document.getElementById('photo')?.addEventListener('change', function(e) {
         label.textContent = e.target.files[0].name;
     } else {
         label.textContent = '<?= $editing_candidate ? "Change Photo" : "Choose Photo" ?>';
+    }
+});
+
+// School year validation
+function validateSchoolYear() {
+    const studentSelect = document.getElementById('student_id');
+    const electionSelect = document.getElementById('election_id');
+    const validationDiv = document.getElementById('schoolYearValidation');
+    const submitBtn = document.getElementById('submitBtn');
+    const studentYearDisplay = document.getElementById('studentSchoolYear');
+    const electionYearDisplay = document.getElementById('electionSchoolYear');
+    const studentYearBadge = document.getElementById('studentYearBadge');
+    const electionYearBadge = document.getElementById('electionYearBadge');
+
+    const selectedStudent = studentSelect.options[studentSelect.selectedIndex];
+    const selectedElection = electionSelect.options[electionSelect.selectedIndex];
+
+    if (selectedStudent.value && selectedElection.value) {
+        const studentYear = selectedStudent.getAttribute('data-school-year');
+        const electionYear = selectedElection.getAttribute('data-school-year');
+
+        // Show school year badges
+        studentYearDisplay.style.display = 'block';
+        electionYearDisplay.style.display = 'block';
+        studentYearBadge.textContent = studentYear;
+        electionYearBadge.textContent = electionYear;
+
+        if (studentYear === electionYear) {
+            // School years match
+            validationDiv.className = 'school-year-validation valid';
+            validationDiv.innerHTML = '<i class="fas fa-check-circle"></i> School years match! Student can be promoted in this election.';
+            submitBtn.disabled = false;
+        } else {
+            // School years don't match
+            validationDiv.className = 'school-year-validation invalid';
+            validationDiv.innerHTML = `<i class="fas fa-exclamation-triangle"></i> School years don't match! Student (${studentYear}) cannot be promoted in election (${electionYear}).`;
+            submitBtn.disabled = true;
+        }
+    } else {
+        // Reset to default state
+        validationDiv.className = 'school-year-validation';
+        validationDiv.innerHTML = '<i class="fas fa-info-circle"></i> Students can only be promoted in elections of the same school year. A student cannot be a candidate for multiple positions in the same election.';
+        submitBtn.disabled = false;
+        studentYearDisplay.style.display = 'none';
+        electionYearDisplay.style.display = 'none';
+    }
+}
+
+// Add event listeners for school year validation
+document.getElementById('student_id').addEventListener('change', validateSchoolYear);
+document.getElementById('election_id').addEventListener('change', validateSchoolYear);
+
+// Run validation on page load if editing
+document.addEventListener('DOMContentLoaded', function() {
+    validateSchoolYear();
+});
+
+// Form validation
+document.getElementById('candidateForm').addEventListener('submit', function(e) {
+    const studentSelect = document.getElementById('student_id');
+    const electionSelect = document.getElementById('election_id');
+    
+    const selectedStudent = studentSelect.options[studentSelect.selectedIndex];
+    const selectedElection = electionSelect.options[electionSelect.selectedIndex];
+
+    if (selectedStudent.value && selectedElection.value) {
+        const studentYear = selectedStudent.getAttribute('data-school-year');
+        const electionYear = selectedElection.getAttribute('data-school-year');
+
+        if (studentYear !== electionYear) {
+            e.preventDefault();
+            alert('Cannot proceed: Student and election school years do not match!');
+            return false;
+        }
     }
 });
 </script>

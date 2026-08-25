@@ -1,5 +1,6 @@
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
+require_role(['admin', 'staff']);
 
 // Alerts helper
 function alert($type, $msg) {
@@ -13,7 +14,7 @@ $whereClause = '';
 $params = [];
 
 if (!empty($search)) {
-    $whereClause = "WHERE e.name LIKE :search OR CONCAT(s.first_name, ' ', s.last_name) LIKE :search";
+    $whereClause = "WHERE e.name LIKE :search";
     $params[':search'] = "%$search%";
 }
 
@@ -45,7 +46,7 @@ if ($page > $totalPages && $totalPages > 0) {
 // Get ballots with pagination
 $sql = "SELECT b.ballot_id, b.submitted_at, b.signature_hash, 
                e.name as election_name, e.election_id,
-               s.student_id, s.first_name, s.last_name
+               s.student_id
         FROM ballot b 
         JOIN election e ON b.election_id = e.election_id 
         JOIN student s ON b.student_id = s.student_id 
@@ -66,22 +67,17 @@ $ballots = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $ballotDetails = null;
 if (isset($_GET['ballot_id']) && is_numeric($_GET['ballot_id'])) {
     $ballotId = (int)$_GET['ballot_id'];
+    // Vote secrecy: only ballot metadata and a count of positions filled are exposed.
+    // Per-voter candidate choices and voter identity are never returned.
     $detailsStmt = $pdo->prepare("SELECT b.ballot_id, b.submitted_at, 
                                  e.name as election_name,
-                                 s.first_name, s.last_name,
-                                 p.name as position_name,
-                                 c.candidate_id,
-                                 cand_student.first_name as cand_first_name, 
-                                 cand_student.last_name as cand_last_name
+                                 (SELECT COUNT(DISTINCT c.position_id)
+                                    FROM vote v
+                                    JOIN candidate c ON v.candidate_id = c.candidate_id
+                                   WHERE v.ballot_id = b.ballot_id) AS positions_filled
                                  FROM ballot b
                                  JOIN election e ON b.election_id = e.election_id
-                                 JOIN student s ON b.student_id = s.student_id
-                                 JOIN vote v ON b.ballot_id = v.ballot_id
-                                 JOIN candidate c ON v.candidate_id = c.candidate_id
-                                 JOIN position p ON c.position_id = p.position_id
-                                 JOIN student cand_student ON c.student_id = cand_student.student_id
-                                 WHERE b.ballot_id = :ballot_id
-                                 ORDER BY p.position_id");
+                                 WHERE b.ballot_id = :ballot_id");
     $detailsStmt->bindValue(':ballot_id', $ballotId, PDO::PARAM_INT);
     $detailsStmt->execute();
     $ballotDetails = $detailsStmt->fetchAll(PDO::FETCH_ASSOC);
@@ -93,10 +89,10 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
     header('Content-Disposition: attachment; filename="ballot_records_' . date('Y-m-d') . '.csv"');
     
     $output = fopen('php://output', 'w');
-    fputcsv($output, ['Ballot ID', 'Election Name', 'Student ID', 'Student Name', 'Date Submitted', 'Signature Hash']);
+    fputcsv($output, ['Ballot ID', 'Election Name', 'Student ID', 'Date Submitted', 'Signature Hash']);
     
     $exportSql = "SELECT b.ballot_id, e.name as election_name, 
-                  s.student_id, CONCAT(s.first_name, ' ', s.last_name) as student_name,
+                  s.student_id,
                   b.submitted_at, b.signature_hash
                   FROM ballot b 
                   JOIN election e ON b.election_id = e.election_id 
@@ -648,11 +644,6 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                 Ballot Records
             </h1>
             <div class="header-actions">
-                <a href="?export=csv<?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>" 
-                   class="btn btn-success">
-                    <i class="fas fa-file-export"></i>
-                    Export CSV
-                </a>
                 <a href="admin_index.php?page=home" class="btn btn-secondary">
                     <i class="fas fa-arrow-left"></i>
                     Back to Dashboard
@@ -703,10 +694,8 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                                 <th>Ballot ID</th>
                                 <th>Election Name</th>
                                 <th>Student ID</th>
-                                <th>Student Name</th>
                                 <th>Date & Time Submitted</th>
                                 <th>Signature Hash</th>
-                                <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -715,18 +704,8 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                                     <td><strong>#<?php echo htmlspecialchars($ballot['ballot_id']); ?></strong></td>
                                     <td><?php echo htmlspecialchars($ballot['election_name']); ?></td>
                                     <td><?php echo htmlspecialchars($ballot['student_id']); ?></td>
-                                    <td>
-                                        <strong><?php echo htmlspecialchars($ballot['first_name'] . ' ' . $ballot['last_name']); ?></strong>
-                                    </td>
                                     <td><?php echo date('M j, Y g:i A', strtotime($ballot['submitted_at'])); ?></td>
                                     <td class="signature-hash"><?php echo htmlspecialchars($ballot['signature_hash']); ?></td>
-                                    <td>
-                                        <button type="button" class="action-btn info" data-bs-toggle="modal" 
-                                                data-bs-target="#ballotModal" 
-                                                onclick="loadBallotDetails(<?php echo $ballot['ballot_id']; ?>)">
-                                            <i class="fas fa-eye"></i> View Details
-                                        </button>
-                                    </td>
                                 </tr>
                             <?php endforeach; ?>
                         </tbody>
@@ -848,29 +827,15 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                             echo '<div class="value">' . htmlspecialchars($firstBallot['election_name']) . '</div>';
                             echo '</div>';
                             echo '<div class="detail-item">';
-                            echo '<label>Student</label>';
-                            echo '<div class="value">' . htmlspecialchars($firstBallot['first_name'] . ' ' . $firstBallot['last_name']) . '</div>';
-                            echo '</div>';
-                            echo '<div class="detail-item">';
                             echo '<label>Submitted</label>';
                             echo '<div class="value">' . date('M j, Y g:i A', strtotime($firstBallot['submitted_at'])) . '</div>';
                             echo '</div>';
                             echo '</div>';
                             
-                            echo '<h5 class="mb-3"><i class="fas fa-check-circle text-success"></i> Votes Cast</h5>';
-                            echo '<div class="table-responsive">';
-                            echo '<table class="votes-table">';
-                            echo '<thead><tr><th>Position</th><th>Candidate Voted</th></tr></thead>';
-                            echo '<tbody>';
-                            
-                            foreach ($ballotDetails as $vote) {
-                                echo '<tr>';
-                                echo '<td><strong>' . htmlspecialchars($vote['position_name']) . '</strong></td>';
-                                echo '<td>' . htmlspecialchars($vote['cand_first_name'] . ' ' . $vote['cand_last_name']) . '</td>';
-                                echo '</tr>';
-                            }
-                            
-                            echo '</tbody></table></div>';
+                            // Vote secrecy: show only how many positions were filled on this ballot.
+                            echo '<h5 class="mb-3"><i class="fas fa-lock text-success"></i> Ballot Summary</h5>';
+                            echo '<p>' . (int)$firstBallot['positions_filled'] . ' positions filled.</p>';
+                            echo '<p class="text-muted">Individual candidate choices are not displayed to protect vote secrecy.</p>';
                             echo '</div>';
                         } else {
                             echo '<div class="alert alert-warning">No ballot details found.</div>';

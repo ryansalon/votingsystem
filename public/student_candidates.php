@@ -1,13 +1,9 @@
 
 <?php
-session_start();
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
 
-// Check if student is logged in
-if (!isset($_SESSION['student_id'])) {
-    header('Location: login_student.php');
-    exit;
-}
+// Ensure only students can view this page
+require_student();
 
 $student_id = $_SESSION['student_id'];
 
@@ -101,44 +97,47 @@ foreach ($candidates as $candidate) {
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <style>
         :root {
-            --primary: #667eea;
-            --secondary: #764ba2;
-            --success: #10b981;
+            --primary: #2563eb;
+            --secondary: #0ea5e9;
+            --success: #16a34a;
             --warning: #f59e0b;
-            --info: #3b82f6;
+            --info: #0ea5e9;
             --light: #f8fafc;
-            --dark: #1e293b;
+            --dark: #0f172a;
+            --sidebar-width: 280px;
         }
         
         body { 
             font-family: 'Inter', sans-serif; 
-            background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%); 
+            background: #f8fafc; 
             min-height: 100vh;
+            color: #0f172a;
         }
         
         .sidebar { 
-            width: 250px;
-            background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%); 
+            width: var(--sidebar-width);
+            background: linear-gradient(180deg, #111827 0%, #0b1224 100%); 
             color: #fff; 
             height: 100vh; 
             position: fixed; 
             top: 0; 
             left: 0; 
-            padding: 20px 0; 
+            padding: 22px 0; 
             overflow-y: auto;
             z-index: 1000;
+            box-shadow: 4px 0 18px rgba(0, 0, 0, 0.35);
         }
         
         .sidebar .logo { 
             text-align: center; 
-            margin-bottom: 30px; 
-            padding: 0 15px;
+            margin-bottom: 26px; 
+            padding: 0 18px;
         }
         
         .sidebar .logo-icon { 
-            font-size: 32px; 
-            margin-bottom: 8px; 
-            color: var(--primary);
+            font-size: 34px; 
+            margin-bottom: 10px; 
+            color: #3b82f6;
         }
         
         .sidebar .logo-text h2 { 
@@ -167,73 +166,114 @@ foreach ($candidates as $candidate) {
         .sidebar-menu a { 
             display: flex; 
             align-items: center; 
-            padding: 12px 15px; 
-            color: white; 
+            gap: 14px;
+            padding: 14px 16px; 
+            color: #cbd5e1; 
             text-decoration: none; 
-            border-radius: 8px; 
-            transition: 0.3s;
-            font-size: 14px;
-            white-space: nowrap;
+            border-radius: 10px; 
+            transition: all 0.25s ease;
+            font-size: 15px;
+            font-weight: 600;
+            position: relative;
             overflow: hidden;
-            text-overflow: ellipsis;
+        }
+        
+        .sidebar-menu a::before {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 4px;
+            height: 100%;
+            background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+            transform: translateX(-100%);
+            transition: transform 0.25s ease;
         }
         
         .sidebar-menu a:hover { 
-            background: rgba(255,255,255,0.15); 
+            background: rgba(59, 130, 246, 0.12); 
+            color: #fff;
+            transform: translateX(4px);
+        }
+        
+        .sidebar-menu a:hover::before {
+            transform: translateX(0);
         }
         
         .sidebar-menu a.active { 
-            background: rgba(102, 126, 234, 0.3); 
-            border-left: 4px solid var(--primary);
+            background: linear-gradient(135deg, rgba(59, 130, 246, 0.18) 0%, rgba(37, 99, 235, 0.18) 100%);
+            color: #fff;
+            border-left: 4px solid #3b82f6;
         }
         
         .sidebar-menu a i { 
-            margin-right: 10px; 
-            width: 18px;
+            width: 20px;
             text-align: center;
-            font-size: 14px;
+            font-size: 16px;
         }
         
         .content { 
-            margin-left: 250px;
-            padding: 20px;
+            margin-left: var(--sidebar-width);
+            padding: 28px 32px;
             min-height: 100vh;
-            width: calc(100% - 250px);
+            width: calc(100% - var(--sidebar-width));
+            background: #f8fafc;
         }
         
         .header { 
-            margin-left: 250px;
-            height: 60px;
+            margin-left: var(--sidebar-width);
+            height: 70px;
             display: flex; 
             align-items: center; 
             justify-content: space-between; 
-            padding: 0 20px; 
-            background: rgba(255,255,255,0.95);
-            backdrop-filter: blur(10px);
-            border-bottom: 1px solid #e2e8f0;
+            padding: 0 28px; 
+            background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
             position: sticky;
             top: 0;
             z-index: 999;
-            width: calc(100% - 250px);
+            width: calc(100% - var(--sidebar-width));
+            color: white;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.35);
         }
         
-        .header-title { 
-            font-size: 18px; 
-            font-weight: 700; 
-            color: var(--dark);
+        .header-left {
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 14px;
+        }
+
+        .header-title { 
+            font-size: 20px; 
+            font-weight: 700; 
+            color: white;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .header-logos {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .header-logo {
+            height: 38px;
+            width: auto;
+            object-fit: contain;
+            filter: drop-shadow(0 2px 6px rgba(0,0,0,0.3));
         }
         
         .header-info { 
-            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
-            padding: 6px 12px;
-            border-radius: 6px;
+            background: rgba(255, 255, 255, 0.08);
+            padding: 9px 16px;
+            border-radius: 999px;
             color: white; 
             font-weight: 600;
-            font-size: 12px;
+            font-size: 13px;
             white-space: nowrap;
+            border: 1px solid rgba(255, 255, 255, 0.18);
         }
         
         .candidates-container {
@@ -447,12 +487,12 @@ foreach ($candidates as $candidate) {
         
         @media (max-width: 1024px) {
             .sidebar {
-                width: 220px;
+                width: 240px;
             }
             
             .content, .header {
-                margin-left: 220px;
-                width: calc(100% - 220px);
+                margin-left: 240px;
+                width: calc(100% - 240px);
             }
         }
         
@@ -559,7 +599,7 @@ foreach ($candidates as $candidate) {
         <i class="fas fa-poll"></i>
         <span>Results</span>
     </a></li>
-    <li><a href="index.php" style="background:rgba(239,68,68,0.2);">
+    <li><a href="logout.php" style="background:rgba(239,68,68,0.2);">
         <i class="fas fa-sign-out-alt"></i>
         <span>Logout</span>
     </a></li>
@@ -568,8 +608,14 @@ foreach ($candidates as $candidate) {
 
 <!-- Header -->
 <div class="header">
-  <div class="header-title">
-    <i class="fas fa-users"></i> View Candidates
+  <div class="header-left">
+    <div class="header-logos">
+      <img src="/cpsc logo2.png" alt="CPSC Logo" class="header-logo">
+      <img src="/cpsc-csg.png" alt="CSG Logo" class="header-logo">
+    </div>
+    <div class="header-title">
+      <i class="fas fa-users"></i> View Candidates
+    </div>
   </div>
   <div class="header-info">
     <i class="fas fa-user-graduate me-1"></i><?= htmlspecialchars($student_name) ?>

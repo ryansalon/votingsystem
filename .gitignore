@@ -1,0 +1,16 @@
+# Environment / secrets
+config/.env
+
+# Generated files containing student PII - never commit
+registry_docs/
+
+# User-uploaded content
+public/uploads/*
+!public/uploads/.htaccess
+
+# Logs
+*.log
+
+# OS junk
+Thumbs.db
+.DS_Store

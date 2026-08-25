@@ -1,6 +1,5 @@
 <?php
-// Include DB connection if needed
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
 ?>
 
 <!DOCTYPE html>
@@ -160,10 +159,13 @@ require_once __DIR__ . '/../config/connect.php';
                 </div>
                 
                 <h1 class="text-4xl md:text-5xl font-extrabold mt-2 text-glow">
-                    Student Council Elections 
+                    CPSC Central Student Government Voting System
                 </h1>
                 <p class="text-purple-100 text-lg italic">
                     Camiguin Polytechnic State College
+                </p>
+                <p class="text-purple-100 text-lg italic">
+                    Balbagon, Mambajao, Camiguin
                 </p>
                 <p class="text-xl font-light pt-1">
                     Your Voice, Your Future

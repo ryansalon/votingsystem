@@ -1,18 +1,32 @@
 <?php
-require_once __DIR__ . '/../../config/connect.php';
+require_once __DIR__ . '/../../config/bootstrap.php';
+
+// Only authenticated admins may create accounts
+require_admin();
 
 $errors = [];
 $success = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
     $username = trim($_POST['username'] ?? '');
     $email    = trim($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
     $confirm  = $_POST['confirm_password'] ?? '';
     $role     = $_POST['role'] ?? '';
 
+    // Whitelist roles; never trust posted role blindly
+    if (!in_array($role, ['admin', 'staff'], true)) {
+        $errors[] = "Invalid role selected.";
+        $role = '';
+    }
+
     if (!$username || !$email || !$password || !$role) {
         $errors[] = "All fields are required.";
+    }
+
+    if ($password && strlen($password) < 8) {
+        $errors[] = "Password must be at least 8 characters long.";
     }
 
     if ($password && $password !== $confirm) {
@@ -33,14 +47,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                  VALUES (:u, :p, :r, :e)"
             );
 
-            $insert->execute([
-                'u' => $username,
-                'p' => $hash,
-                'r' => $role,
-                'e' => $email
-            ]);
+            try {
+                $insert->execute([
+                    'u' => $username,
+                    'p' => $hash,
+                    'r' => $role,
+                    'e' => $email
+                ]);
 
-            $success = "✅ Account created! <a href='admin_login.php' class='text-indigo-600 font-medium hover:underline'>Login here</a>.";
+                $success = "✅ Account created! <a href='admin_login.php' class='text-indigo-600 font-medium hover:underline'>Login here</a>.";
+            } catch (PDOException $ex) {
+                error_log('Admin signup failed: ' . $ex->getMessage());
+                $errors[] = "Account creation failed. Please try again.";
+            }
         }
     }
 }
@@ -79,6 +98,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php endif; ?>
 
     <form method="post" class="space-y-4">
+        <?= csrf_field() ?>
         <!-- Username -->
         <div class="text-left">
             <label for="username" class="block text-sm font-medium text-gray-700 mb-1">Username</label>
@@ -130,7 +150,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     required
                     class="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-cpsc-blue focus:border-cpsc-blue transition duration-150 appearance-none"
                 >
-                    <option value="user" <?= (($_POST['role'] ?? '') === 'user') ? 'selected' : '' ?>>User</option>
+                    <option value="staff" <?= (($_POST['role'] ?? '') === 'staff') ? 'selected' : '' ?>>Staff</option>
                     <option value="admin" <?= (($_POST['role'] ?? '') === 'admin') ? 'selected' : '' ?>>Admin</option>
                 </select>
                 <i data-lucide="chevron-down" class="absolute right-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none"></i>

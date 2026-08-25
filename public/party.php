@@ -1,21 +1,52 @@
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
+require_role(['admin', 'staff']);
+
+$current_user_role = $_SESSION['role'] ?? null;
+$current_user_id = null;
+if ($current_user_role === 'admin' && isset($_SESSION['admin_id'])) {
+    $current_user_id = $_SESSION['admin_id'];
+} elseif ($current_user_role === 'staff' && isset($_SESSION['staff_id'])) {
+    $current_user_id = $_SESSION['staff_id'];
+}
+
+function submitPendingRequest(PDO $pdo, $action, $table, $targetId, array $data, $userId) {
+    $stmt = $pdo->prepare("INSERT INTO pending_requests (action_type, target_table, target_id, request_data, requested_by, status, created_at) VALUES (:action_type, :target_table, :target_id, :request_data, :requested_by, 'pending', NOW())");
+    $stmt->execute([
+        'action_type' => $action,
+        'target_table' => $table,
+        'target_id' => $targetId,
+        'request_data' => json_encode($data),
+        'requested_by' => $userId
+    ]);
+}
 
 // Handle Add Party form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_party'])) {
+    verify_csrf();
     $name          = $_POST['party_name'];
     $acronym       = $_POST['acronym'];
     $platform_text = $_POST['platform_text'];
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO party (name, acronym, platform_text) 
-                               VALUES (:name, :acronym, :platform_text)");
-        $stmt->execute([
-            'name'          => $name,
-            'acronym'       => $acronym,
-            'platform_text' => $platform_text
-        ]);
-        echo "<div class='alert success'><i class='fas fa-check-circle'></i> Party added successfully!</div>";
+        if ($current_user_role === 'staff') {
+            $data = [
+                'party_name' => $name,
+                'acronym' => $acronym,
+                'platform_text' => $platform_text
+            ];
+            submitPendingRequest($pdo, 'create', 'party', null, $data, $current_user_id);
+            echo "<div class='alert success'><i class='fas fa-clock'></i> Party add request submitted for admin approval.</div>";
+        } else {
+            $stmt = $pdo->prepare("INSERT INTO party (name, acronym, platform_text) 
+                                   VALUES (:name, :acronym, :platform_text)");
+            $stmt->execute([
+                'name'          => $name,
+                'acronym'       => $acronym,
+                'platform_text' => $platform_text
+            ]);
+            echo "<div class='alert success'><i class='fas fa-check-circle'></i> Party added successfully!</div>";
+        }
     } catch (PDOException $e) {
         if ($e->getCode() == 23000) {
             echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Party name or acronym already exists!</div>";
@@ -27,11 +58,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_party'])) {
 
 // Handle Delete
 if (isset($_GET['delete'])) {
+    verify_csrf();
     $id = $_GET['delete'];
     try {
-        $stmt = $pdo->prepare("DELETE FROM party WHERE party_id = :id");
-        $stmt->execute(['id' => $id]);
-        echo "<div class='alert success'><i class='fas fa-trash'></i> Party deleted successfully!</div>";
+        if ($current_user_role === 'staff') {
+            submitPendingRequest($pdo, 'delete', 'party', $id, [], $current_user_id);
+            echo "<div class='alert success'><i class='fas fa-clock'></i> Party deletion request submitted for admin approval.</div>";
+        } else {
+            $stmt = $pdo->prepare("DELETE FROM party WHERE party_id = :id");
+            $stmt->execute(['id' => $id]);
+            echo "<div class='alert success'><i class='fas fa-trash'></i> Party deleted successfully!</div>";
+        }
     } catch (PDOException $e) {
         echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error deleting party!</div>";
     }
@@ -569,7 +606,14 @@ $total_parties = count($parties);
 
         <!-- Add Party Form -->
         <form class="form-card" method="POST">
+            <?= csrf_field() ?>
             <h2><i class="fas fa-plus-circle"></i> Add New Party</h2>
+            <?php if ($current_user_role === 'staff'): ?>
+            <div style="background:#f0f4ff;border:1px solid #c7d2fe;color:#1e3a8a;padding:12px 14px;border-radius:10px;font-weight:600;margin-bottom:16px;display:flex;gap:10px;align-items:flex-start;">
+                <i class="fas fa-info-circle" style="margin-top:2px;"></i>
+                <span>As a staff member, your party creation requests will be submitted for admin approval. The party will not be added until an admin approves.</span>
+            </div>
+            <?php endif; ?>
             
             <div class="form-grid">
                 <div class="form-group">
@@ -635,7 +679,7 @@ $total_parties = count($parties);
                                 <a href="edit_party.php?id=<?= urlencode($party['party_id']) ?>" class="action-btn edit">
                                     <i class="fas fa-edit"></i> Edit
                                 </a>
-                                <a href="?page=parties&delete=<?= urlencode($party['party_id']) ?>" 
+                                <a href="?page=parties&delete=<?= urlencode($party['party_id']) ?>&csrf_token=<?= csrf_token() ?>" 
                                    onclick="return confirm('Are you sure you want to delete this party? This may affect candidates associated with it.')" 
                                    class="action-btn delete">
                                     <i class="fas fa-trash"></i> Delete

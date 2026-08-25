@@ -1,13 +1,13 @@
 <?php
 // --- Staff Login ---
-session_start();
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
 
 $error = "";
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $username = trim($_POST["username"]);
-    $password = trim($_POST["password"]);
+    verify_csrf();
+    $username = trim($_POST["username"] ?? '');
+    $password = trim($_POST["password"] ?? '');
 
     if ($username && $password) {
         // Query the user table for staff users
@@ -22,12 +22,14 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
             $_SESSION["staff_username"] = $staff["username"];
             $_SESSION["staff_email"] = $staff["email"];
             $_SESSION["role"] = $staff["role"];
-            
+
+            login_session_regenerate();
+
             // Redirect to staff dashboard
             header("Location: staff_dashboard.php");
             exit;
         } else {
-            $error = "Invalid username or password, or insufficient privileges.";
+            $error = "Invalid username or password.";
         }
     } else {
         $error = "Please fill in all fields.";
@@ -54,6 +56,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     <?php endif; ?>
 
     <form method="post">
+        <?= csrf_field() ?>
         <div class="form-floating mb-3">
             <input type="text"
                    name="username"

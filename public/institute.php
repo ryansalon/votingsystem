@@ -1,5 +1,6 @@
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
+require_role(['admin', 'staff']);
 
 // Fetch all institutes and programs
 $institutes = $pdo->query("SELECT * FROM institute ORDER BY institute_name ASC, program_name ASC")->fetchAll(PDO::FETCH_ASSOC);

@@ -1,105 +1,480 @@
+﻿<?php
+require_once __DIR__ . '/../config/bootstrap.php';
 
-<?php
-require_once __DIR__ . '/../config/connect.php';
+require_role(['admin', 'staff']);
 
-// Set timezone to avoid time issues
-date_default_timezone_set('Asia/Manila'); // Change to your timezone
-
-// Function to automatically update election status based on dates
-function updateElectionStatus($pdo) {
-    $now = date('Y-m-d H:i:s');
-    
-    // Update elections that should be active (current time between start and end)
-    $stmt = $pdo->prepare("
-        UPDATE election 
-        SET status = 'active' 
-        WHERE start_at <= ? AND end_at >= ? AND status != 'active'
-    ");
-    $stmt->execute([$now, $now]);
-    
-    // Update elections that should be inactive (current time after end)
-    $stmt = $pdo->prepare("
-        UPDATE election 
-        SET status = 'inactive' 
-        WHERE end_at < ? AND status = 'active'
-    ");
-    $stmt->execute([$now]);
+// Determine user role
+$current_user_role = current_user_role();
+$current_user_id = null;
+if ($current_user_role === 'admin' && isset($_SESSION['admin_id'])) {
+    $current_user_id = $_SESSION['admin_id'];
+} elseif ($current_user_role === 'staff' && isset($_SESSION['staff_id'])) {
+    $current_user_id = $_SESSION['staff_id'];
 }
 
-// Update election status automatically
-updateElectionStatus($pdo);
+function submitPendingRequest(PDO $pdo, $action, $table, $targetId, array $data, $userId) {
+    $stmt = $pdo->prepare("INSERT INTO pending_requests (action_type, target_table, target_id, request_data, requested_by, status, created_at) VALUES (:action_type, :target_table, :target_id, :request_data, :requested_by, 'pending', NOW())");
+    $stmt->execute([
+        'action_type' => $action,
+        'target_table' => $table,
+        'target_id' => $targetId,
+        'request_data' => json_encode($data),
+        'requested_by' => $userId
+    ]);
+}
+
+// âœ… Generate school year options for dropdown
+function generateSchoolYearOptions($current_year = null) {
+    $options = [];
+    $current_year = $current_year ?: date('Y');
+    
+    for ($i = -2; $i <= 3; $i++) {
+        $year = $current_year + $i;
+        $school_year = ($year - 1) . '-' . $year;
+        $options[] = $school_year;
+    }
+    
+    return $options;
+}
+
+// Function to check for overlapping elections
+function hasOverlappingElection($pdo, $start_at, $end_at, $exclude_election_id = null) {
+    try {
+        $sql = "
+            SELECT COUNT(*) 
+            FROM election 
+            WHERE (
+                (start_at <= ? AND end_at >= ?) OR  -- New election starts during existing election
+                (start_at <= ? AND end_at >= ?) OR  -- New election ends during existing election
+                (start_at >= ? AND end_at <= ?)     -- New election completely within existing election
+            )
+        ";
+        
+        $params = [$start_at, $start_at, $end_at, $end_at, $start_at, $end_at];
+        
+        if ($exclude_election_id) {
+            $sql .= " AND election_id != ?";
+            $params[] = $exclude_election_id;
+        }
+        
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        
+        return $stmt->fetchColumn() > 0;
+    } catch (PDOException $e) {
+        error_log("Check overlapping election error: " . $e->getMessage());
+        return false;
+    }
+}
+
+// Election Registry helpers (snapshot + lock)
+function registryDir() {
+    return realpath(__DIR__ . '/..') . DIRECTORY_SEPARATOR . 'registry_docs';
+}
+
+function registryPaths($school_year, $semester) {
+    $safe_sy = preg_replace('/[^0-9\-]/', '', $school_year);
+    $safe_sem = preg_replace('/[^A-Za-z0-9]/', '', $semester);
+    $dir = registryDir();
+    return [
+        'dir' => $dir,
+        'json' => $dir . DIRECTORY_SEPARATOR . "registry_{$safe_sy}_{$safe_sem}.jsonl",
+        'html' => $dir . DIRECTORY_SEPARATOR . "registry_{$safe_sy}_{$safe_sem}.html",
+        'title' => "Election Registry — {$school_year} — {$semester}",
+    ];
+}
+
+function renderRegistryHtml($title, array $records) {
+    ob_start();
+    ?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title><?= htmlspecialchars($title) ?></title>
+    <style>
+        body { font-family: Arial, sans-serif; background:#f7fafc; padding: 24px; color:#1f2937; }
+        h1 { margin-bottom: 8px; }
+        .meta { color:#4b5563; margin-bottom: 16px; }
+        table { width: 100%; border-collapse: collapse; background: white; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+        th, td { border: 1px solid #e5e7eb; padding: 8px 10px; font-size: 14px; text-align: left; }
+        th { background: #0f766e; color: white; }
+        tr:nth-child(even) { background: #f9fafb; }
+        .status-active { color: #16a34a; font-weight: 600; }
+        .status-inactive { color: #dc2626; font-weight: 600; }
+    </style>
+</head>
+<body>
+    <h1><?= htmlspecialchars($title) ?></h1>
+    <div class="meta">Generated at <?= htmlspecialchars(date('Y-m-d H:i:s')) ?> | Locked snapshot</div>
+    <table>
+        <thead>
+            <tr>
+                <th>Student ID</th>
+                <th>Full Name</th>
+                <th>Institute</th>
+                <th>Program</th>
+                <th>Year Level</th>
+                <th>Semester</th>
+                <th>School Year</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            <?php if (empty($records)): ?>
+                <tr><td colspan="8">No students registered for this election yet.</td></tr>
+            <?php else: ?>
+                <?php foreach ($records as $rec): ?>
+                    <tr>
+                        <td><?= htmlspecialchars($rec['student_id'] ?? '') ?></td>
+                        <td><?= htmlspecialchars($rec['full_name'] ?? '') ?></td>
+                        <td><?= htmlspecialchars($rec['institute'] ?? '') ?></td>
+                        <td><?= htmlspecialchars($rec['program'] ?? '') ?></td>
+                        <td><?= htmlspecialchars($rec['year_level'] ?? '') ?></td>
+                        <td><?= htmlspecialchars($rec['semester'] ?? '') ?></td>
+                        <td><?= htmlspecialchars($rec['school_year'] ?? '') ?></td>
+                        <td class="<?= (isset($rec['status']) && strtolower($rec['status']) === 'active') ? 'status-active' : 'status-inactive' ?>">
+                            <?= htmlspecialchars($rec['status'] ?? '') ?>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </tbody>
+    </table>
+</body>
+</html>
+<?php
+    return ob_get_clean();
+}
+
+function snapshotStudentsForElection(PDO $pdo, $school_year, $semester) {
+    $stmt = $pdo->prepare("SELECT student_id, first_name, middle_name, last_name, institute_name, program_name, year_level, semester, school_year, status FROM student WHERE school_year = :sy AND semester = :sem");
+    $stmt->execute(['sy' => $school_year, 'sem' => $semester]);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $records = [];
+    foreach ($rows as $row) {
+        $middle_initial = empty($row['middle_name']) ? '' : ' ' . strtoupper(substr($row['middle_name'], 0, 1)) . '.';
+        $records[] = [
+            'student_id' => $row['student_id'],
+            'full_name' => trim(($row['last_name'] ?? '') . ', ' . ($row['first_name'] ?? '') . $middle_initial),
+            'institute' => $row['institute_name'],
+            'program' => $row['program_name'],
+            'year_level' => $row['year_level'],
+            'semester' => $row['semester'],
+            'school_year' => $row['school_year'],
+            'status' => $row['status']
+        ];
+    }
+    return $records;
+}
+
+function ensureRegistryDocument(PDO $pdo, $school_year, $semester) {
+    $paths = registryPaths($school_year, $semester);
+    if (!is_dir($paths['dir'])) {
+        mkdir($paths['dir'], 0775, true);
+    }
+    if (file_exists($paths['json']) && file_exists($paths['html'])) {
+        return;
+    }
+    $records = snapshotStudentsForElection($pdo, $school_year, $semester);
+    $jsonContent = '';
+    foreach ($records as $rec) {
+        $jsonContent .= json_encode($rec) . PHP_EOL;
+    }
+    file_put_contents($paths['json'], $jsonContent);
+    file_put_contents($paths['html'], renderRegistryHtml($paths['title'], $records));
+}
+
+// Handle success message from redirect
+if (isset($_GET['added'])) {
+    $added_id = (int)$_GET['added'];
+    try {
+        $stmt = $pdo->prepare("SELECT name FROM election WHERE election_id = ?");
+        $stmt->execute([$added_id]);
+        $election_name = $stmt->fetchColumn();
+
+        if ($election_name) {
+            echo "<div class='alert success'><i class='fas fa-check-circle'></i> Election '" . e($election_name) . "' added successfully! (ID: {$added_id})</div>";
+        }
+    } catch (PDOException $e) {
+        // Fallback message
+        echo "<div class='alert success'><i class='fas fa-check-circle'></i> Election added successfully! (ID: {$added_id})</div>";
+    }
+}
+
+// Handle Edit Election form submission
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_election'])) {
+    verify_csrf();
+    $election_id = $_POST['election_id'];
+    $name = trim($_POST['election_name']);
+    $start_at = $_POST['start_at'];
+    $end_at = $_POST['end_at'];
+    $school_year = $_POST['school_year']; // âœ… Added school year
+    $semester = $_POST['semester'] ?? ''; // âœ… Added semester
+    $valid_semesters = ['1st', '2nd'];
+
+    // Validate inputs
+    if (empty($name) || empty($start_at) || empty($end_at) || empty($school_year) || empty($semester)) {
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Please fill in all required fields!</div>";
+    } elseif (!in_array($semester, $valid_semesters, true)) {
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Invalid semester selected!</div>";
+    } else {
+        // Validate dates
+        $start_timestamp = strtotime($start_at);
+        $end_timestamp = strtotime($end_at);
+        
+        if ($end_timestamp <= $start_timestamp) {
+            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> End date must be after start date!</div>";
+        } else {
+            // Check for overlapping elections (excluding current election)
+            if (hasOverlappingElection($pdo, $start_at, $end_at, $election_id)) {
+                echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Another election already exists during the selected date and time range! Please choose a different time period.</div>";
+            } else {
+                try {
+                    // Staff: send approval request instead of immediate update
+                    if ($current_user_role === 'staff') {
+                        $data = [
+                            'name' => $name,
+                            'start_at' => $start_at,
+                            'end_at' => $end_at,
+                            'school_year' => $school_year,
+                            'semester' => $semester
+                        ];
+                        submitPendingRequest($pdo, 'update', 'election', $election_id, $data, $current_user_id);
+                        echo "<div class='alert success'><i class='fas fa-clock'></i> Election update request submitted for admin approval.</div>";
+                    } else {
+                        $stmt = $pdo->prepare("
+                            UPDATE election 
+                            SET name = :name, 
+                                start_at = :start_at, 
+                                end_at = :end_at,
+                                school_year = :school_year,
+                                semester = :semester
+                            WHERE election_id = :election_id
+                        ");
+                        $stmt->execute([
+                            'name' => $name,
+                            'start_at' => $start_at,
+                            'end_at' => $end_at,
+                            'school_year' => $school_year,
+                            'semester' => $semester,
+                            'election_id' => $election_id
+                        ]);
+                        
+                        echo "<div class='alert success'><i class='fas fa-check-circle'></i> Election updated successfully!</div>";
+                    }
+                } catch (PDOException $e) {
+                    error_log("Update election error: " . $e->getMessage());
+                    echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
+                }
+            }
+        }
+        }
+    }
 
 // Handle Add Election form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_election'])) {
-    $name = $_POST['election_name'];
+    verify_csrf();
+    $name = trim($_POST['election_name']);
     $start_at = $_POST['start_at'];
     $end_at = $_POST['end_at'];
-    $user_id = $_POST['user_id'];
-
-    // Determine initial status based on dates
-    $now = date('Y-m-d H:i:s');
+    $school_year = $_POST['school_year']; // âœ… Added school year
+    $semester = $_POST['semester'] ?? ''; // âœ… Added semester
     
-    // For new elections, always set as 'inactive' (which will display as 'upcoming' if start date is in future)
-    // The automatic status update will change it to 'active' when the time comes
-    $status = 'inactive';
+    // Validate inputs
+    if (empty($name) || empty($start_at) || empty($end_at) || empty($school_year) || empty($semester)) {
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Please fill in all required fields!</div>";
+    } else {
+        $valid_semesters = ['1st', '2nd'];
+        if (!in_array($semester, $valid_semesters, true)) {
+            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Invalid semester selected!</div>";
+        } else {
+            // Automatically get the admin user ID from session
+            $user_id = $_SESSION['admin_id'] ?? null;
+            $admin_username = $_SESSION['admin_username'] ?? 'Unknown Admin';
 
-    try {
-        $stmt = $pdo->prepare("INSERT INTO election (name, start_at, end_at, status, user_id) 
-                               VALUES (:name, :start_at, :end_at, :status, :user_id)");
-        $stmt->execute([
-            'name' => $name,
-            'start_at' => $start_at,
-            'end_at' => $end_at,
-            'status' => $status,
-            'user_id' => $user_id
-        ]);
-        echo "<div class='alert success'><i class='fas fa-check-circle'></i> Election added successfully!</div>";
-    } catch (PDOException $e) {
-        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error adding election: " . $e->getMessage() . "</div>";
+            if (!$user_id) {
+                echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error: Admin not logged in!</div>";
+            } else {
+                // Validate dates
+                $start_timestamp = strtotime($start_at);
+                $end_timestamp = strtotime($end_at);
+                $now_timestamp = time();
+                
+                if ($end_timestamp <= $start_timestamp) {
+                    echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> End date must be after start date!</div>";
+                } elseif ($start_timestamp < $now_timestamp) {
+                    echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Start date cannot be in the past!</div>";
+                } else {
+                    // Check for overlapping elections
+                    if (hasOverlappingElection($pdo, $start_at, $end_at)) {
+                        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Another election already exists during the selected date and time range! Please choose a different time period.</div>";
+                    } else {
+                        try {
+                            if ($current_user_role === 'staff') {
+                                $data = [
+                                    'name' => $name,
+                                    'start_at' => $start_at,
+                                    'end_at' => $end_at,
+                                    'status' => 'inactive',
+                                    'school_year' => $school_year,
+                                    'semester' => $semester
+                                ];
+                                submitPendingRequest($pdo, 'create', 'election', null, $data, $current_user_id);
+                                echo "<div class='alert success'><i class='fas fa-clock'></i> Election creation request submitted for admin approval.</div>";
+                            } else {
+                                // Set status as 'inactive' by default (not used for logic, just for display)
+                                $stmt = $pdo->prepare("INSERT INTO election (name, start_at, end_at, status, user_id, school_year, semester) 
+                                                       VALUES (:name, :start_at, :end_at, 'inactive', :user_id, :school_year, :semester)");
+                                $stmt->execute([
+                                    'name' => $name,
+                                    'start_at' => $start_at,
+                                    'end_at' => $end_at,
+                                    'user_id' => $user_id,
+                                    'school_year' => $school_year,
+                                    'semester' => $semester
+                                ]);
+                                
+                                $election_id = $pdo->lastInsertId();
+                                
+                                // Generate registry snapshot for this election term
+                                ensureRegistryDocument($pdo, $school_year, $semester);
+                                // Use JavaScript redirect instead of header redirect to avoid header errors
+                                echo "<script>window.location.href = '?page=elections&added=" . $election_id . "';</script>";
+                                exit;
+                            }
+                            
+                        } catch (PDOException $e) {
+                            error_log("Add election error: " . $e->getMessage());
+                            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
-// Handle Delete
+// Handle Delete with related records check
 if (isset($_GET['delete'])) {
+    verify_csrf();
     $id = $_GET['delete'];
+    $admin_username = $_SESSION['admin_username'] ?? 'Unknown Admin';
+    
     try {
-        $stmt = $pdo->prepare("DELETE FROM election WHERE election_id = :id");
+        // Get election name for notification
+        $stmt = $pdo->prepare("SELECT name FROM election WHERE election_id = :id");
         $stmt->execute(['id' => $id]);
-        echo "<div class='alert success'><i class='fas fa-trash'></i> Election deleted successfully!</div>";
+        $election_name = $stmt->fetchColumn();
+        
+        if (!$election_name) {
+            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Election not found!</div>";
+        } else {
+            if ($current_user_role === 'staff') {
+                submitPendingRequest($pdo, 'delete', 'election', $id, ['name' => $election_name], $current_user_id);
+                echo "<div class='alert success'><i class='fas fa-clock'></i> Election deletion request submitted for admin approval.</div>";
+            } else {
+                // Check if there are related records
+                $check_candidates = $pdo->prepare("SELECT COUNT(*) FROM candidate WHERE election_id = :id");
+                $check_candidates->execute(['id' => $id]);
+                $candidate_count = $check_candidates->fetchColumn();
+                
+                $check_ballots = $pdo->prepare("SELECT COUNT(*) FROM ballot WHERE election_id = :id");
+                $check_ballots->execute(['id' => $id]);
+                $ballot_count = $check_ballots->fetchColumn();
+                
+                // If there are related records, show warning and options
+                if ($candidate_count > 0 || $ballot_count > 0) {
+                    echo "
+                    <div class='alert danger'>
+                        <i class='fas fa-exclamation-triangle'></i>
+                        <strong>Cannot delete election:</strong> This election has $candidate_count candidate(s) and $ballot_count ballot(s) associated with it.
+                        <br><br>
+                        <div style='display: flex; gap: 10px; margin-top: 10px;'>
+                            <a href='?page=elections&force_delete=$id&csrf_token=<?= csrf_token() ?>' 
+                               onclick='return confirm(\"Are you sure? This will delete ALL candidates and ballots associated with this election!\")'
+                               style='background: #dc2626; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-weight: 600;'>
+                                <i class='fas fa-trash'></i> Delete Everything
+                            </a>
+                            <a href='?page=elections' 
+                               style='background: #6b7280; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-weight: 600;'>
+                                <i class='fas fa-times'></i> Cancel
+                            </a>
+                        </div>
+                    </div>";
+                } else {
+                    // No related records, safe to delete
+                    $stmt = $pdo->prepare("DELETE FROM election WHERE election_id = :id");
+                    $stmt->execute(['id' => $id]);
+                    
+                    echo "<div class='alert success'><i class='fas fa-trash'></i> Election '{$election_name}' deleted successfully by {$admin_username}!</div>";
+                }
+            }
+        }
     } catch (PDOException $e) {
-        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error deleting election!</div>";
+        error_log("Delete election error: " . $e->getMessage());
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
     }
 }
 
-// Handle Status Update - Only for manual override if needed
-if (isset($_GET['toggle_status'])) {
-    $id = $_GET['toggle_status'];
+// Handle Force Delete (with related records)
+if (isset($_GET['force_delete'])) {
+    verify_csrf();
+    $id = $_GET['force_delete'];
+    $admin_username = $_SESSION['admin_username'] ?? 'Unknown Admin';
+
+    if ($current_user_role === 'staff') {
+        submitPendingRequest($pdo, 'force_delete', 'election', $id, ['force' => true], $current_user_id);
+        echo "<div class='alert success'><i class='fas fa-clock'></i> Force delete request submitted for admin approval.</div>";
+    } else {
+    
     try {
-        // Get current status
-        $stmt = $pdo->prepare("SELECT status FROM election WHERE election_id = :id");
+        // Get election name for notification
+        $stmt = $pdo->prepare("SELECT name FROM election WHERE election_id = :id");
         $stmt->execute(['id' => $id]);
-        $current_status = $stmt->fetchColumn();
+        $election_name = $stmt->fetchColumn();
         
-        // Toggle status
-        $new_status = ($current_status == 'active') ? 'inactive' : 'active';
+        // Start transaction
+        $pdo->beginTransaction();
         
-        $stmt = $pdo->prepare("UPDATE election SET status = :status WHERE election_id = :id");
-        $stmt->execute(['status' => $new_status, 'id' => $id]);
+        // Delete related records first
+        $delete_candidates = $pdo->prepare("DELETE FROM candidate WHERE election_id = :id");
+        $delete_candidates->execute(['id' => $id]);
         
-        echo "<div class='alert success'><i class='fas fa-sync-alt'></i> Election status manually updated! Note: Status will auto-update based on dates.</div>";
+        $delete_ballots = $pdo->prepare("DELETE FROM ballot WHERE election_id = :id");
+        $delete_ballots->execute(['id' => $id]);
+        
+        // Now delete the election
+        $delete_election = $pdo->prepare("DELETE FROM election WHERE election_id = :id");
+        $delete_election->execute(['id' => $id]);
+        
+        // Commit transaction
+        $pdo->commit();
+        
+        echo "<div class='alert success'><i class='fas fa-trash'></i> Election '{$election_name}' and all related records deleted successfully by {$admin_username}!</div>";
+        
     } catch (PDOException $e) {
-        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error updating election status!</div>";
+        // Rollback transaction on error
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log("Force delete election error: " . $e->getMessage());
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
+    }
     }
 }
 
 // Handle Start Election Immediately
 if (isset($_GET['start_immediately'])) {
+    verify_csrf();
     $id = $_GET['start_immediately'];
+    $admin_username = $_SESSION['admin_username'] ?? 'Unknown Admin';
+    
     try {
         $now = date('Y-m-d H:i:s');
         
         // Get the election to check if it's upcoming
-        $stmt = $pdo->prepare("SELECT start_at, end_at FROM election WHERE election_id = :id");
+        $stmt = $pdo->prepare("SELECT start_at, end_at, name FROM election WHERE election_id = :id");
         $stmt->execute(['id' => $id]);
         $election = $stmt->fetch(PDO::FETCH_ASSOC);
         
@@ -109,41 +484,140 @@ if (isset($_GET['start_immediately'])) {
             
             // Only allow starting immediately if the election hasn't ended yet
             if ($current_time < $end_time) {
-                // Update the election to start now and set as active
-                $stmt = $pdo->prepare("UPDATE election SET start_at = :start_at, status = 'active' WHERE election_id = :id");
-                $stmt->execute([
-                    'start_at' => $now,
-                    'id' => $id
-                ]);
-                
-                echo "<div class='alert success'><i class='fas fa-play-circle'></i> Election started immediately and is now active!</div>";
+                // Check if there's any overlapping election when we change the start time
+                if (hasOverlappingElection($pdo, $now, $election['end_at'], $id)) {
+                    echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Cannot start election immediately - another election already exists during this time period!</div>";
+                } else {
+                    // Update the election to start now
+                    $stmt = $pdo->prepare("UPDATE election SET start_at = :start_at WHERE election_id = :id");
+                    $stmt->execute([
+                        'start_at' => $now,
+                        'id' => $id
+                    ]);
+                    
+                    echo "<div class='alert success'><i class='fas fa-play-circle'></i> Election '{$election['name']}' started immediately by {$admin_username} and is now active!</div>";
+                }
             } else {
                 echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Cannot start election - it has already ended.</div>";
             }
         }
     } catch (PDOException $e) {
-        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error starting election: " . $e->getMessage() . "</div>";
+        error_log("Start election error: " . $e->getMessage());
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
     }
 }
 
-// Fetch all elections
-$stmt = $pdo->query("SELECT election_id, name, start_at, end_at, status, user_id 
-                     FROM election 
-                     ORDER BY start_at DESC");
-$elections = $stmt->fetchAll(PDO::FETCH_ASSOC);
+// Handle End Election Immediately
+if (isset($_GET['end_immediately'])) {
+    verify_csrf();
+    $id = $_GET['end_immediately'];
+    $admin_username = $_SESSION['admin_username'] ?? 'Unknown Admin';
 
-// Count elections by status - USING THE SAME LOGIC AS AUTO-UPDATE FUNCTION
+    try {
+        $now = date('Y-m-d H:i:s');
+
+        $stmt = $pdo->prepare("SELECT start_at, end_at, name FROM election WHERE election_id = :id");
+        $stmt->execute(['id' => $id]);
+        $election = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if ($election) {
+            $start_time = strtotime($election['start_at']);
+            $current_time = time();
+
+            if ($current_time < $start_time) {
+                echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Cannot end election - it has not started yet.</div>";
+            } else {
+                $stmt = $pdo->prepare("UPDATE election SET end_at = :end_at WHERE election_id = :id");
+                $stmt->execute([
+                    'end_at' => $now,
+                    'id' => $id
+                ]);
+
+                echo "<div class='alert success'><i class='fas fa-stop-circle'></i> Election '{$election['name']}' was ended immediately by {$admin_username}.</div>";
+            }
+        }
+    } catch (PDOException $e) {
+        error_log("End election error: " . $e->getMessage());
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
+    }
+}
+
+// Check if we're in edit mode - WITH FIXED VALIDATION
+$edit_mode = false;
+$editing_election = null;
+
+if (isset($_GET['edit']) && !isset($_POST['add_election']) && !isset($_POST['edit_election'])) {
+    $edit_mode = true;
+    $election_id = $_GET['edit'];
+    
+    // Validate election ID
+    if (!is_numeric($election_id) || $election_id <= 0) {
+        $edit_mode = false;
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Invalid election ID!</div>";
+    } else {
+        // Get election data for editing
+        try {
+            $stmt = $pdo->prepare("
+                SELECT election_id, name, start_at, end_at, user_id, school_year, semester
+                FROM election 
+                WHERE election_id = ?
+            ");
+            $stmt->execute([$election_id]);
+            $editing_election = $stmt->fetch(PDO::FETCH_ASSOC);
+            
+            if (!$editing_election) {
+                $edit_mode = false;
+                echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Election not found!</div>";
+            }
+        } catch (PDOException $e) {
+            $edit_mode = false;
+            error_log("Edit election error: " . $e->getMessage());
+            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error loading election data!</div>";
+        }
+    }
+}
+
+// Fetch all elections with user (admin) username from user table
+try {
+    $stmt = $pdo->query("
+        SELECT e.election_id, e.name, e.start_at, e.end_at, e.user_id, e.school_year, e.semester, u.username as admin_username
+        FROM election e 
+        LEFT JOIN user u ON e.user_id = u.user_id
+        ORDER BY e.start_at DESC
+    ");
+    $elections = $stmt->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    // Fallback if there's an error with the query
+    error_log("Elections query error: " . $e->getMessage());
+    $stmt = $pdo->query("
+        SELECT election_id, name, start_at, end_at, user_id, school_year, semester
+        FROM election 
+        ORDER BY start_at DESC
+    ");
+    $elections = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    
+    // Add admin_username field to each election for consistent structure
+    foreach ($elections as &$election) {
+        $election['admin_username'] = $_SESSION['admin_username'] ?? 'Admin #' . $election['user_id'];
+    }
+}
+
+// âœ… Generate school year options
+$school_year_options = generateSchoolYearOptions();
+
+// Count elections by status - USING TIME-BASED LOGIC ONLY
 $total_elections = count($elections);
 $active_elections = 0;
 $upcoming_elections = 0;
 $completed_elections = 0;
 
+$now = date('Y-m-d H:i:s');
+
 foreach ($elections as $election) {
-    $now = date('Y-m-d H:i:s');
     $start = $election['start_at'];
     $end = $election['end_at'];
     
-    // Use the exact same logic as the auto-update function
+    // Use proper date comparison for time-based status
     if ($now >= $start && $now <= $end) {
         $active_elections++;
     } elseif ($now < $start) {
@@ -152,7 +626,21 @@ foreach ($elections as $election) {
         $completed_elections++;
     }
 }
+
+// Load core positions (including new governor roles) for quick display
+$positions_for_display = [];
+try {
+    $positions_for_display = $pdo->query("
+        SELECT position_name, seats, sort_order
+        FROM positions
+        WHERE position_name IN ('President', 'Vice President', 'Governor', 'Vice Governor', 'Senator')
+        ORDER BY sort_order ASC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    error_log('Positions display query failed: ' . $e->getMessage());
+}
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -196,6 +684,11 @@ foreach ($elections as $election) {
             color: #991b1b;
             border-left: 4px solid #dc2626;
         }
+        .alert.info {
+            background: linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%);
+            color: #1e40af;
+            border-left: 4px solid #3b82f6;
+        }
 
         @keyframes slideDown {
             from { opacity: 0; transform: translateY(-10px); }
@@ -217,6 +710,13 @@ foreach ($elections as $election) {
         .auto-status-info i {
             margin-right: 8px;
             font-size: 16px;
+        }
+
+        .time-info {
+            margin-top: 8px;
+            font-size: 12px;
+            color: #6b7280;
+            text-align: center;
         }
 
         /* Header */
@@ -328,6 +828,7 @@ foreach ($elections as $election) {
             color: #6b7280;
             font-weight: 500;
         }
+
 
         /* Form Card */
         .form-card {
@@ -447,6 +948,37 @@ foreach ($elections as $election) {
 
         .submit-btn:active {
             transform: translateY(-1px);
+        }
+
+        .cancel-btn {
+            width: 100%;
+            padding: 16px 32px;
+            background: #6b7280;
+            color: #fff;
+            font-size: 16px;
+            font-weight: 700;
+            border: none;
+            border-radius: 12px;
+            cursor: pointer;
+            box-shadow: 0 6px 20px rgba(107, 114, 128, 0.4);
+            transition: all 0.3s ease;
+            margin-top: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            text-decoration: none;
+        }
+
+        .cancel-btn:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 8px 25px rgba(107, 114, 128, 0.5);
+        }
+
+        .button-group {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
         }
 
         /* Date Input with Save Button */
@@ -680,17 +1212,6 @@ foreach ($elections as $election) {
             box-shadow: 0 4px 8px rgba(220, 38, 38, 0.3);
         }
 
-        .action-btn.toggle {
-            background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);
-            color: #166534;
-        }
-
-        .action-btn.toggle:hover {
-            background: linear-gradient(135deg, #dcfce7 0%, #bbf7d0 100%);
-            transform: translateY(-2px);
-            box-shadow: 0 4px 8px rgba(34, 197, 94, 0.3);
-        }
-
         .action-btn.start-now {
             background: linear-gradient(135deg, #dcfce7 0%, #bbf7d0 100%);
             color: #166534;
@@ -700,6 +1221,17 @@ foreach ($elections as $election) {
             background: linear-gradient(135deg, #bbf7d0 0%, #86efac 100%);
             transform: translateY(-2px);
             box-shadow: 0 4px 8px rgba(34, 197, 94, 0.3);
+        }
+
+        .action-btn.end-now {
+            background: linear-gradient(135deg, #fee2e2 0%, #fecdd3 100%);
+            color: #b91c1c;
+        }
+
+        .action-btn.end-now:hover {
+            background: linear-gradient(135deg, #fecaca 0%, #fda4af 100%);
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(239, 68, 68, 0.3);
         }
 
         .empty-state {
@@ -712,6 +1244,58 @@ foreach ($elections as $election) {
             font-size: 64px;
             margin-bottom: 16px;
             opacity: 0.3;
+        }
+
+        /* Edit Form Styles */
+        .info-preview {
+            background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 24px;
+            border-left: 6px solid #0ea5e9;
+        }
+
+        .info-preview h3 {
+            font-size: 18px;
+            font-weight: 700;
+            color: #0369a1;
+            margin-bottom: 16px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .preview-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+        }
+
+        .preview-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: #475569;
+            font-size: 14px;
+        }
+
+        .preview-item strong {
+            color: #1e40af;
+            font-weight: 600;
+        }
+
+        /* School Year Badge */
+        .school-year-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            background: linear-gradient(135deg, #e0f2fe 0%, #bae6fd 100%);
+            color: #0369a1;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 700;
+            border: 1px solid #7dd3fc;
         }
 
         @media (max-width: 768px) {
@@ -757,6 +1341,10 @@ foreach ($elections as $election) {
             .election-actions {
                 grid-template-columns: 1fr;
             }
+
+            .button-group {
+                grid-template-columns: 1fr;
+            }
         }
     </style>
 </head>
@@ -765,14 +1353,14 @@ foreach ($elections as $election) {
         <div class="page-header">
             <h1><i class="fas fa-vote-yea"></i> Election Management</h1>
             <a href="admin_index.php?page=home" class="back-btn">
-                <i class="fas fa-arrow-left"></i> Back to Dashboard
+                <i class='fas fa-arrow-left'></i> Back to Dashboard
             </a>
         </div>
 
         <!-- Auto Status Info -->
         <div class="auto-status-info">
             <i class="fas fa-info-circle"></i>
-            <strong>Automatic Status Update:</strong> Election status automatically changes to "active" when current date is between start and end dates, and "completed" after end date. New elections are "upcoming" until they start.
+            <strong>Time-Based Status System:</strong> Election status is automatically determined by current time relative to start and end dates. No manual status management needed!
         </div>
 
         <!-- Statistics -->
@@ -815,48 +1403,164 @@ foreach ($elections as $election) {
             </div>
         </div>
 
-        <!-- Add Election Form -->
-        <form class="form-card" method="POST">
-            <h2><i class="fas fa-plus-circle"></i> Create New Election</h2>
-            
-            <div class="form-grid">
-                <div class="form-group full-width">
-                    <label><i class="fas fa-vote-yea"></i> Election Name</label>
-                    <input type="text" name="election_name" placeholder="Enter election name" required>
-                </div>
+        <?php if ($edit_mode && $editing_election): ?>
+            <!-- Edit Election Form -->
+            <form class="form-card" method="POST">
+                <?= csrf_field() ?>
+                <h2><i class="fas fa-edit"></i> Edit Election</h2>
+                
+                <input type="hidden" name="election_id" value="<?= $editing_election['election_id'] ?>">
 
-                <div class="form-group">
-                    <label><i class="fas fa-calendar-alt"></i> Start Date & Time</label>
-                    <div class="date-input-group">
-                        <input type="datetime-local" name="start_at" id="start_at" required>
-                        <button type="button" class="date-save-btn" id="saveStartBtn">
-                            <i class="fas fa-check"></i> Save
-                        </button>
+                <!-- Election Info Preview -->
+                <div class="info-preview">
+                    <h3><i class="fas fa-info-circle"></i> Current Election Information</h3>
+                    <div class="preview-grid">
+                        <div class="preview-item">
+                            <i class="fas fa-vote-yea"></i>
+                            <span><strong>Election ID:</strong> #<?= htmlspecialchars($editing_election['election_id']) ?></span>
+                        </div>
+                        <div class="preview-item">
+                            <i class="fas fa-calendar-alt"></i>
+                            <span><strong>Start:</strong> <?= date('M j, Y g:i A', strtotime($editing_election['start_at'])) ?></span>
+                        </div>
+                        <div class="preview-item">
+                            <i class="fas fa-calendar-times"></i>
+                            <span><strong>End:</strong> <?= date('M j, Y g:i A', strtotime($editing_election['end_at'])) ?></span>
+                        </div>
+                        <div class="preview-item">
+                            <i class="fas fa-user"></i>
+                            <span><strong>Created by User ID:</strong> <?= htmlspecialchars($editing_election['user_id']) ?></span>
+                        </div>
+                        <div class="preview-item">
+                            <i class="fas fa-calendar"></i>
+                            <span><strong>School Year:</strong> <?= htmlspecialchars($editing_election['school_year']) ?></span>
+                        </div>
+                        <div class="preview-item">
+                            <i class="fas fa-book-open"></i>
+                            <span><strong>Semester:</strong> <?= htmlspecialchars($editing_election['semester'] ?? 'N/A') ?></span>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="form-grid">
+                    <div class="form-group full-width">
+                        <label><i class="fas fa-vote-yea"></i> Election Name</label>
+                        <input type="text" name="election_name" placeholder="Enter election name" 
+                               value="<?= htmlspecialchars($editing_election['name']) ?>" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label><i class="fas fa-calendar-alt"></i> Start Date & Time</label>
+                        <input type="datetime-local" name="start_at" 
+                               value="<?= date('Y-m-d\TH:i', strtotime($editing_election['start_at'])) ?>" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label><i class="fas fa-calendar-times"></i> End Date & Time</label>
+                        <input type="datetime-local" name="end_at" 
+                               value="<?= date('Y-m-d\TH:i', strtotime($editing_election['end_at'])) ?>" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label><i class="fas fa-calendar"></i> School Year</label>
+                        <select name="school_year" required>
+                            <option value="">-- Select School Year --</option>
+                            <?php foreach ($school_year_options as $year): ?>
+                                <option value="<?= htmlspecialchars($year) ?>" 
+                                    <?= $editing_election['school_year'] == $year ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($year) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    
+                    <div class="form-group">
+                        <label><i class="fas fa-book-open"></i> Semester</label>
+                        <select name="semester" required>
+                            <option value="">-- Select Semester --</option>
+                            <option value="1st" <?= ($editing_election['semester'] ?? '') === '1st' ? 'selected' : '' ?>>1st Semester</option>
+                            <option value="2nd" <?= ($editing_election['semester'] ?? '') === '2nd' ? 'selected' : '' ?>>2nd Semester</option>
+                        </select>
                     </div>
                 </div>
 
-                <div class="form-group">
-                    <label><i class="fas fa-calendar-times"></i> End Date & Time</label>
-                    <div class="date-input-group">
-                        <input type="datetime-local" name="end_at" id="end_at" required>
-                        <button type="button" class="date-save-btn" id="saveEndBtn">
-                            <i class="fas fa-check"></i> Save
-                        </button>
+                <div class="button-group">
+                    <button type="submit" name="edit_election" class="submit-btn">
+                        <i class="fas fa-save"></i>
+                        Update Election
+                    </button>
+                    <a href="?page=elections" class="cancel-btn">
+                        <i class="fas fa-times"></i>
+                        Cancel
+                    </a>
+                </div>
+            </form>
+        <?php else: ?>
+            <!-- Add Election Form -->
+            <form class="form-card" method="POST">
+                <?= csrf_field() ?>
+                <h2><i class="fas fa-plus-circle"></i> Create New Election</h2>
+                <?php if ($current_user_role === 'staff'): ?>
+                    <div style="background:#f0f4ff;border:1px solid #c7d2fe;color:#1e3a8a;padding:12px 14px;border-radius:10px;font-weight:600;margin-bottom:16px;display:flex;gap:10px;align-items:flex-start;">
+                        <i class="fas fa-info-circle" style="margin-top:2px;"></i>
+                        <span>As a staff member, your election creation or edits will be submitted for admin approval. The election will only be created or updated after an admin approves.</span>
+                    </div>
+                <?php endif; ?>
+                
+                <div class="form-grid">
+                    <div class="form-group full-width">
+                        <label><i class="fas fa-vote-yea"></i> Election Name</label>
+                        <input type="text" name="election_name" placeholder="Enter election name" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label><i class="fas fa-calendar-alt"></i> Start Date & Time</label>
+                        <div class="date-input-group">
+                            <input type="datetime-local" name="start_at" id="start_at" required>
+                            <button type="button" class="date-save-btn" id="saveStartBtn">
+                                <i class="fas fa-check"></i> Save
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label><i class="fas fa-calendar-times"></i> End Date & Time</label>
+                        <div class="date-input-group">
+                            <input type="datetime-local" name="end_at" id="end_at" required>
+                            <button type="button" class="date-save-btn" id="saveEndBtn">
+                                <i class="fas fa-check"></i> Save
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label><i class="fas fa-calendar"></i> School Year</label>
+                        <select name="school_year" required>
+                            <option value="">-- Select School Year --</option>
+                            <?php foreach ($school_year_options as $year): ?>
+                                <option value="<?= htmlspecialchars($year) ?>" <?= $year === '2025-2026' ? 'selected' : '' ?>>
+                                    <?= htmlspecialchars($year) ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div class="form-group">
+                        <label><i class="fas fa-book-open"></i> Semester</label>
+                        <select name="semester" required>
+                            <option value="">-- Select Semester --</option>
+                            <option value="1st">1st Semester</option>
+                            <option value="2nd">2nd Semester</option>
+                        </select>
                     </div>
                 </div>
 
-                <!-- Removed manual status selection since it's now automatic -->
-                <div class="form-group">
-                    <label><i class="fas fa-user"></i> User ID</label>
-                    <input type="text" name="user_id" placeholder="Enter user ID" required>
-                </div>
-            </div>
-
-            <button type="submit" name="add_election" class="submit-btn">
-                <i class="fas fa-plus-circle"></i>
-                Create Election
-            </button>
-        </form>
+                <button type="submit" name="add_election" class="submit-btn">
+                    <i class="fas fa-plus-circle"></i>
+                    Create Election
+                </button>
+            </form>
+        <?php endif; ?>
 
         <!-- Elections Grid -->
         <div class="elections-section">
@@ -882,23 +1586,25 @@ foreach ($elections as $election) {
                         $now = date('Y-m-d H:i:s');
                         $start = $election['start_at'];
                         $end = $election['end_at'];
+                        $can_end_now = false;
                         
-                        // Use the exact same logic as the auto-update function
+                        // Use proper date comparison for status detection
                         if ($now >= $start && $now <= $end) {
                             $status_class = "active";
                             $status_text = "Active";
                             $can_start_now = false;
-                            $button_count = 3; // Edit, Force Status, Delete
+                            $can_end_now = true;
+                            $button_count = 3; // Edit, End Now, Delete
                         } elseif ($now < $start) {
                             $status_class = "upcoming";
                             $status_text = "Upcoming";
                             $can_start_now = true;
-                            $button_count = 4; // Edit, Force Status, Start Now, Delete
+                            $button_count = 3; // Edit, Start Now, Delete
                         } else {
                             $status_class = "completed";
                             $status_text = "Completed";
                             $can_start_now = false;
-                            $button_count = 3; // Edit, Force Status, Delete
+                            $button_count = 2; // Edit, Delete
                         }
                     ?>
                         <div class="election-card <?= $status_class ?>" data-election-name="<?= strtolower(htmlspecialchars($election['name'])) ?>">
@@ -916,37 +1622,39 @@ foreach ($elections as $election) {
                                     <span>Ends: <?= date('M j, Y g:i A', strtotime($election['end_at'])) ?></span>
                                 </div>
                                 <div class="election-detail">
-                                    <i class="fas fa-toggle-on"></i>
-                                    <span>DB Status: 
-                                        <span style="color: <?= $election['status'] == 'active' ? '#059669' : '#6b7280' ?>; font-weight: 600;">
-                                            <?= ucfirst($election['status']) ?>
-                                        </span>
-                                    </span>
+                                    <i class="fas fa-calendar"></i>
+                                    <span>School Year: <span class="school-year-badge"><?= htmlspecialchars($election['school_year']) ?></span></span>
+                                </div>
+                                <div class="election-detail">
+                                    <i class="fas fa-book-open"></i>
+                                    <span>Semester: <span class="school-year-badge"><?= htmlspecialchars($election['semester'] ?? 'N/A') ?></span></span>
                                 </div>
                                 <div class="election-detail">
                                     <i class="fas fa-user"></i>
-                                    <span>Created by: User #<?= htmlspecialchars($election['user_id']) ?></span>
+                                    <span>Created by: <?= htmlspecialchars($election['admin_username'] ?? 'Admin #' . $election['user_id']) ?></span>
                                 </div>
                             </div>
-                            <div class="election-actions <?= $button_count == 3 ? 'three-buttons' : '' ?>">
-                                <a href="edit_election.php?id=<?= urlencode($election['election_id']) ?>" class="action-btn edit">
+                            <div class="election-actions <?= $button_count === 3 ? 'three-buttons' : '' ?>">
+                                <a href="?page=elections&edit=<?= urlencode($election['election_id']) ?>" class="action-btn edit">
                                     <i class="fas fa-edit"></i> Edit
-                                </a>
-                                <!-- Manual override option -->
-                                <a href="?page=elections&toggle_status=<?= urlencode($election['election_id']) ?>" 
-                                   class="action-btn toggle" 
-                                   title="Manual override - will auto-update on next page load">
-                                    <i class="fas fa-sync-alt"></i> Force Status
                                 </a>
                                 <!-- Start Election Immediately - Only for upcoming elections -->
                                 <?php if ($can_start_now): ?>
-                                <a href="?page=elections&start_immediately=<?= urlencode($election['election_id']) ?>" 
-                                   onclick="return confirm('Start this election immediately? This will set the start time to now and make it active.')" 
+                                <a href="?page=elections&start_immediately=<?= urlencode($election['election_id']) ?>&csrf_token=<?= csrf_token() ?>" 
+                                   onclick="return confirm('Start this election immediately? This will set the start time to now.')" 
                                    class="action-btn start-now">
                                     <i class="fas fa-play-circle"></i> Start Now
                                 </a>
                                 <?php endif; ?>
-                                <a href="?page=elections&delete=<?= urlencode($election['election_id']) ?>" 
+                                <!-- End Election Immediately - Only for active elections -->
+                                <?php if ($can_end_now): ?>
+                                <a href="?page=elections&end_immediately=<?= urlencode($election['election_id']) ?>&csrf_token=<?= csrf_token() ?>" 
+                                   onclick="return confirm('End this election now? This will set the end time to now.')" 
+                                   class="action-btn end-now">
+                                    <i class="fas fa-stop-circle"></i> End Now
+                                </a>
+                                <?php endif; ?>
+                                <a href="?page=elections&delete=<?= urlencode($election['election_id']) ?>&csrf_token=<?= csrf_token() ?>" 
                                    onclick="return confirm('Are you sure you want to delete this election? This action cannot be undone.')" 
                                    class="action-btn delete">
                                     <i class="fas fa-trash"></i> Delete
@@ -994,11 +1702,11 @@ foreach ($elections as $election) {
             const startInput = document.querySelector('input[name="start_at"]');
             const endInput = document.querySelector('input[name="end_at"]');
             
-            if (startInput && !startInput.value) {
+            if (startInput && !startInput.value && !<?= $edit_mode ? 'true' : 'false' ?>) {
                 startInput.value = formatDateTime(now);
             }
             
-            if (endInput && !endInput.value) {
+            if (endInput && !endInput.value && !<?= $edit_mode ? 'true' : 'false' ?>) {
                 endInput.value = formatDateTime(oneWeekLater);
             }
 
@@ -1008,25 +1716,86 @@ foreach ($elections as $election) {
             const saveStartBtn = document.getElementById('saveStartBtn');
             const saveEndBtn = document.getElementById('saveEndBtn');
 
-            startAtInput.addEventListener('input', function() {
-                saveStartBtn.classList.add('show');
-            });
+            if (startAtInput) {
+                startAtInput.addEventListener('input', function() {
+                    saveStartBtn.classList.add('show');
+                });
+            }
 
-            endAtInput.addEventListener('input', function() {
-                saveEndBtn.classList.add('show');
-            });
+            if (endAtInput) {
+                endAtInput.addEventListener('input', function() {
+                    saveEndBtn.classList.add('show');
+                });
+            }
 
             // Save button functionality
-            saveStartBtn.addEventListener('click', function() {
-                this.classList.remove('show');
-                showNotification('Start date saved successfully!', 'success');
+            if (saveStartBtn) {
+                saveStartBtn.addEventListener('click', function() {
+                    this.classList.remove('show');
+                    showNotification('Start date saved successfully!', 'success');
+                });
+            }
+
+            if (saveEndBtn) {
+                saveEndBtn.addEventListener('click', function() {
+                    this.classList.remove('show');
+                    showNotification('End date saved successfully!', 'success');
+                });
+            }
+        });
+
+        // Form validation for edit form
+        const editForm = document.querySelector('form[method="POST"]');
+        if (editForm) {
+            editForm.addEventListener('submit', function(e) {
+                const startAtInput = this.querySelector('input[name="start_at"]');
+                const endAtInput = this.querySelector('input[name="end_at"]');
+                
+                if (startAtInput && endAtInput) {
+                    const startAt = new Date(startAtInput.value);
+                    const endAt = new Date(endAtInput.value);
+                    
+                    if (endAt <= startAt) {
+                        e.preventDefault();
+                        alert('End date must be after start date.');
+                        return false;
+                    }
+
+                    const electionName = this.querySelector('input[name="election_name"]').value.trim();
+                    if (electionName.length < 3) {
+                        e.preventDefault();
+                        alert('Election name must be at least 3 characters long.');
+                        return false;
+                    }
+                }
+            });
+        }
+
+        // Real-time date validation for edit form
+        const startInput = document.querySelector('input[name="start_at"]');
+        const endInput = document.querySelector('input[name="end_at"]');
+
+        if (startInput && endInput) {
+            startInput.addEventListener('change', function() {
+                const startDate = new Date(this.value);
+                const endDate = new Date(endInput.value);
+                
+                if (endDate <= startDate) {
+                    endInput.value = '';
+                    alert('Please select an end date after the start date.');
+                }
             });
 
-            saveEndBtn.addEventListener('click', function() {
-                this.classList.remove('show');
-                showNotification('End date saved successfully!', 'success');
+            endInput.addEventListener('change', function() {
+                const startDate = new Date(startInput.value);
+                const endDate = new Date(this.value);
+                
+                if (endDate <= startDate) {
+                    this.value = '';
+                    alert('End date must be after start date.');
+                }
             });
-        });
+        }
 
         // Notification function
         function showNotification(message, type) {

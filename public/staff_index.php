@@ -1,7 +1,20 @@
 <?php
-session_start();
+require_once __DIR__ . '/../config/bootstrap.php';
 
-require_once __DIR__ . '/../config/connect.php';
+require_role(['staff']);
+
+
+// Resolve candidate photo to absolute path with fallback
+function dashboardCandidatePhotoUrl($photo_url) {
+    if (empty($photo_url)) {
+        return '/uploads/default.png';
+    }
+    $trimmed = ltrim($photo_url);
+    if (stripos($trimmed, 'http://') === 0 || stripos($trimmed, 'https://') === 0 || strpos($trimmed, '//') === 0) {
+        return $trimmed;
+    }
+    return '/' . ltrim($trimmed, '/');
+}
 
 if (!isset($_SESSION["staff_id"]) || $_SESSION["role"] !== "staff") {
     header("Location: staff_login.php");
@@ -16,6 +29,235 @@ $active_elections   = $pdo->query("SELECT COUNT(*) FROM election WHERE status='a
 $total_institutions = $pdo->query("SELECT COUNT(*) FROM institute")->fetchColumn();
 $total_parties      = $pdo->query("SELECT COUNT(*) FROM party")->fetchColumn();
 $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
+
+// SIMPLE DIRECT APPROACH - Use the staff_id from session directly
+$user_id = $_SESSION["staff_id"]; // Use the session staff_id directly
+
+// Fetch recent staff notifications
+try {
+    $stmt = $pdo->prepare("
+        SELECT * FROM notifications 
+        WHERE user_type='staff' AND user_id=? 
+        ORDER BY created_at DESC 
+        LIMIT 5
+    ");
+    $stmt->execute([(int)$user_id]);
+    $staff_notifications = $stmt->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    error_log("Staff notifications query error: " . $e->getMessage());
+    $staff_notifications = [];
+}
+
+// Add recent data for staff dashboard
+try {
+    $recent_students = $pdo->query("
+        SELECT student_id, first_name, middle_name, last_name, program_name, year_level 
+        FROM student 
+        ORDER BY student_id DESC 
+        LIMIT 5
+    ")->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    error_log("Student query error: " . $e->getMessage());
+    $recent_students = [];
+}
+
+try {
+    $active_candidates = $pdo->query("
+        SELECT 
+            c.candidate_id,
+            c.student_id,
+            c.photo_url,
+            s.first_name,
+            s.last_name,
+            p.position_name,
+            pt.party_name 
+        FROM candidate c 
+        LEFT JOIN student s ON c.student_id = s.student_id
+        LEFT JOIN positions p ON c.position_id = p.position_id 
+        LEFT JOIN party pt ON c.party_id = pt.party_id 
+        ORDER BY c.candidate_id DESC 
+        LIMIT 5
+    ")->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    error_log("Candidate query error: " . $e->getMessage());
+    $active_candidates = [];
+}
+
+// Get active election for live tally section (timezone-aware + status fallback)
+$current_time = new DateTime('now', new DateTimeZone('Asia/Manila'));
+$active_election = null;
+try {
+    $stmt = $pdo->query("SELECT * FROM election ORDER BY (status='active') DESC, start_at DESC, end_at DESC");
+    $possible_elections = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($possible_elections as $row) {
+        $status = strtolower(trim($row['status'] ?? ''));
+        $start_at = !empty($row['start_at']) ? new DateTime($row['start_at'], new DateTimeZone('Asia/Manila')) : null;
+        $end_at = !empty($row['end_at']) ? new DateTime($row['end_at'], new DateTimeZone('Asia/Manila')) : null;
+        
+        $is_time_active = $start_at && $current_time >= $start_at && (!$end_at || $current_time <= $end_at);
+        $is_status_active = in_array($status, ['active', 'ongoing', 'started', 'live'], true);
+        
+        if ($is_time_active || $is_status_active) {
+            $active_election = $row;
+            break;
+        }
+    }
+} catch (PDOException $e) {
+    error_log("Active election query error: " . $e->getMessage());
+    $active_election = null;
+}
+
+// Fallback: if none found by status/time, use most recent with ballots or candidates, else latest
+if (!$active_election) {
+    try {
+        $active_election = $pdo->query("
+            SELECT e.*
+            FROM election e
+            WHERE EXISTS (SELECT 1 FROM ballot b WHERE b.election_id = e.election_id)
+               OR EXISTS (SELECT 1 FROM candidate c WHERE c.election_id = e.election_id)
+            ORDER BY e.end_at DESC, e.start_at DESC
+            LIMIT 1
+        ")->fetch(PDO::FETCH_ASSOC);
+    } catch (PDOException $e) {
+        error_log("Election fallback query error: " . $e->getMessage());
+        $active_election = null;
+    }
+}
+
+if (!$active_election) {
+    try {
+        $active_election = $pdo->query("
+            SELECT * FROM election
+            ORDER BY end_at DESC, start_at DESC
+            LIMIT 1
+        ")->fetch(PDO::FETCH_ASSOC);
+    } catch (PDOException $e) {
+        error_log("Election last fallback error: " . $e->getMessage());
+        $active_election = null;
+    }
+}
+
+// Simplified vote tally for dashboard
+$dashboard_tally = [];
+if ($active_election) {
+    $election_id = $active_election['election_id'];
+    
+    try {
+        $stmt = $pdo->prepare("
+            SELECT 
+                p.position_name,
+                c.candidate_id,
+                CONCAT(s.first_name, ' ', s.last_name) AS candidate_name,
+                pt.party_name,
+                c.photo_url,
+                COUNT(v.vote_id) AS vote_count
+            FROM positions p
+            JOIN candidate c ON p.position_id = c.position_id AND c.election_id = ?
+            JOIN student s ON c.student_id = s.student_id
+            LEFT JOIN party pt ON c.party_id = pt.party_id
+            LEFT JOIN vote v ON c.candidate_id = v.candidate_id
+            LEFT JOIN ballot b ON v.ballot_id = b.ballot_id
+            WHERE (b.election_id = ? OR b.election_id IS NULL)
+            GROUP BY p.position_id, p.position_name, c.candidate_id, c.student_id, pt.party_name, candidate_name, c.photo_url
+            ORDER BY 
+                CASE 
+                    WHEN LOWER(p.position_name) = 'president' THEN 1
+                    WHEN LOWER(p.position_name) = 'vice president' THEN 2
+                    WHEN LOWER(p.position_name) = 'senator' THEN 3
+                    ELSE 99
+                END,
+                p.position_name,
+                vote_count DESC
+        ");
+        $stmt->execute([$election_id, $election_id]);
+        $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        
+        foreach ($results as $row) {
+            $position_name = $row['position_name'];
+            if (!isset($dashboard_tally[$position_name])) {
+                $dashboard_tally[$position_name] = [];
+            }
+            $dashboard_tally[$position_name][] = $row;
+        }
+    } catch (PDOException $e) {
+        error_log("Dashboard tally query error: " . $e->getMessage());
+        $dashboard_tally = [];
+    }
+}
+
+// Recently completed elections with winners
+try {
+    $recent_winners = $pdo->query("
+        SELECT 
+            e.election_id,
+            e.name AS election_name,
+            e.end_at,
+            p.position_name,
+            c.candidate_id,
+            CONCAT(s.first_name, ' ', s.last_name) AS candidate_name,
+            pt.party_name,
+            COALESCE(cv.vote_count, 0) AS vote_count
+        FROM election e
+        JOIN candidate c ON e.election_id = c.election_id
+        JOIN positions p ON c.position_id = p.position_id
+        JOIN student s ON c.student_id = s.student_id
+        LEFT JOIN party pt ON c.party_id = pt.party_id
+        LEFT JOIN (
+            SELECT candidate_id, COUNT(vote_id) AS vote_count
+            FROM vote
+            GROUP BY candidate_id
+        ) cv ON cv.candidate_id = c.candidate_id
+        JOIN (
+            SELECT 
+                c2.election_id,
+                c2.position_id,
+                MAX(COALESCE(vc.vote_count, 0)) AS max_votes
+            FROM candidate c2
+            LEFT JOIN (
+                SELECT candidate_id, COUNT(vote_id) AS vote_count
+                FROM vote
+                GROUP BY candidate_id
+            ) vc ON vc.candidate_id = c2.candidate_id
+            GROUP BY c2.election_id, c2.position_id
+        ) mv 
+            ON mv.election_id = c.election_id 
+            AND mv.position_id = c.position_id 
+            AND mv.max_votes = COALESCE(cv.vote_count, 0)
+        WHERE (e.end_at IS NOT NULL AND e.end_at < NOW()) 
+           OR LOWER(e.status) = 'completed'
+        ORDER BY 
+            e.end_at DESC,
+            CASE 
+                WHEN LOWER(p.position_name) = 'president' THEN 1
+                WHEN LOWER(p.position_name) = 'vice president' THEN 2
+                WHEN LOWER(p.position_name) = 'senator' THEN 3
+                ELSE 99
+            END,
+            p.position_name
+        LIMIT 6
+    ")->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    error_log("Recent winners query error: " . $e->getMessage());
+    $recent_winners = [];
+}
+
+// Organize winners by election
+$election_winners = [];
+if (count($recent_winners) > 0) {
+    $current_election = null;
+    
+    foreach ($recent_winners as $winner) {
+        if ($winner['election_id'] != $current_election) {
+            $current_election = $winner['election_id'];
+            $election_winners[$current_election] = [
+                'election_name' => $winner['election_name'],
+                'end_at' => $winner['end_at'],
+                'winners' => []
+            ];
+        }
+        $election_winners[$current_election]['winners'][] = $winner;
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -23,7 +265,19 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Staff Dashboard - Electronic Voting System</title>
+  
+  <!-- Apply sidebar state before page renders -->
+  <script>
+    (function() {
+      const isCollapsed = localStorage.getItem('sidebarCollapsed') === 'true';
+      if (isCollapsed) {
+        document.documentElement.classList.add('sidebar-collapsed');
+      }
+    })();
+  </script>
+  
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     
@@ -43,50 +297,53 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       top: 0;
       left: 0;
       padding: 24px 0;
-      transition: all 0.3s ease;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
       overflow-y: auto;
       box-shadow: 4px 0 24px rgba(0,0,0,0.2);
       z-index: 1000;
+      transform: translateX(0);
     }
 
-    .sidebar.collapsed { width: 80px; }
+    .sidebar-collapsed .sidebar {
+      width: 80px;
+    }
 
     .sidebar-header {
       padding: 0 24px 24px;
       border-bottom: 1px solid rgba(255,255,255,0.1);
       margin-bottom: 24px;
-      transition: all 0.3s ease;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
     }
 
-    .sidebar.collapsed .sidebar-header {
+    .sidebar-collapsed .sidebar-header {
       padding: 0 16px 24px;
     }
 
     .logo {
       display: flex;
+      flex-direction: column;
       align-items: center;
       gap: 12px;
-      transition: all 0.3s ease;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     }
 
-    .logo-icon {
-      width: 48px;
-      height: 48px;
-      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-      border-radius: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 24px;
-      flex-shrink: 0;
+    .logo-image {
+      width: 120px;
+      height: auto;
+      object-fit: contain;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     }
 
     .logo-text {
-      transition: all 0.3s ease;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      text-align: center;
     }
 
     .logo-text h2 {
-      font-size: 20px;
+      font-size: 18px;
       font-weight: 700;
       margin-bottom: 4px;
     }
@@ -96,20 +353,28 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       color: #94a3b8;
     }
 
-    .sidebar.collapsed .logo-text {
-      display: none;
+    .sidebar-collapsed .logo-text {
+      opacity: 0;
+      visibility: hidden;
+      height: 0;
+      margin: 0;
+    }
+
+    .sidebar-collapsed .logo-image {
+      width: 50px;
     }
 
     .welcome-card {
       margin: 0 16px 24px;
       padding: 16px;
-      background: rgba(16, 185, 129, 0.15);
+      background: rgba(59, 130, 246, 0.15);
       border-radius: 12px;
-      border: 1px solid rgba(16, 185, 129, 0.3);
+      border: 1px solid rgba(59, 130, 246, 0.3);
       transition: all 0.3s ease;
+      text-align: center;
     }
 
-    .sidebar.collapsed .welcome-card {
+    .sidebar-collapsed .welcome-card {
       margin: 0 12px 24px;
       padding: 12px;
     }
@@ -117,20 +382,19 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
     .welcome-card .avatar {
       width: 48px;
       height: 48px;
-      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
       border-radius: 50%;
       display: flex;
       align-items: center;
       justify-content: center;
       font-size: 20px;
-      margin-bottom: 12px;
+      margin: 0 auto 12px;
       transition: all 0.3s ease;
     }
 
-    .sidebar.collapsed .welcome-card .avatar {
+    .sidebar-collapsed .welcome-card .avatar {
       width: 40px;
       height: 40px;
-      margin: 0 auto;
     }
 
     .welcome-card .user-info {
@@ -148,12 +412,27 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       color: #94a3b8;
     }
 
-    .sidebar.collapsed .welcome-card .user-info {
+    .sidebar-collapsed .welcome-card .user-info {
       display: none;
     }
 
     .nav-menu {
       padding: 0 16px;
+    }
+
+    .nav-section {
+      margin-bottom: 24px;
+    }
+
+    .section-title {
+      font-size: 13px;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      margin-bottom: 12px;
+      padding: 0 16px;
+      font-weight: 600;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     }
 
     .nav-item {
@@ -167,7 +446,7 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       font-weight: 500;
       border-radius: 10px;
       margin-bottom: 6px;
-      transition: all 0.3s ease;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
       position: relative;
       overflow: hidden;
     }
@@ -179,13 +458,13 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       top: 0;
       width: 4px;
       height: 100%;
-      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
       transform: translateX(-100%);
-      transition: transform 0.3s ease;
+      transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     }
 
     .nav-item:hover {
-      background: rgba(16, 185, 129, 0.15);
+      background: rgba(59, 130, 246, 0.15);
       color: #fff;
       transform: translateX(4px);
     }
@@ -195,9 +474,9 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
     }
 
     .nav-item.active {
-      background: linear-gradient(135deg, rgba(16, 185, 129, 0.2) 0%, rgba(5, 150, 105, 0.2) 100%);
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.2) 0%, rgba(37, 99, 235, 0.2) 100%);
       color: #fff;
-      border-left: 4px solid #10b981;
+      border-left: 4px solid #3b82f6;
     }
 
     .nav-item i {
@@ -205,25 +484,33 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       width: 24px;
       text-align: center;
       flex-shrink: 0;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     }
 
     .nav-item span {
-      transition: all 0.3s ease;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      white-space: nowrap;
+      overflow: hidden;
     }
 
-    .sidebar.collapsed .nav-item span {
-      display: none;
+    .sidebar-collapsed .nav-item span {
+      opacity: 0;
+      width: 0;
+      visibility: hidden;
     }
 
-    .sidebar.collapsed .nav-item {
+    .sidebar-collapsed .nav-item {
       justify-content: center;
       padding: 14px;
+      transform: translateX(0);
     }
 
-    .nav-divider {
-      height: 1px;
-      background: rgba(255,255,255,0.1);
-      margin: 16px 0;
+    .sidebar-collapsed .section-title {
+      opacity: 0;
+      visibility: hidden;
+      height: 0;
+      margin: 0;
+      padding: 0;
     }
 
     .logout-item {
@@ -240,9 +527,8 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
     .header {
       margin-left: 280px;
       height: 70px;
-      background: rgba(255, 255, 255, 0.95);
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid rgba(0,0,0,0.06);
+      background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+      border-bottom: 1px solid rgba(255,255,255,0.1);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -250,11 +536,13 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       position: sticky;
       top: 0;
       z-index: 100;
-      transition: all 0.3s ease;
-      box-shadow: 0 2px 12px rgba(0,0,0,0.08);
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 2px 12px rgba(0,0,0,0.2);
     }
 
-    .header.collapsed { margin-left: 80px; }
+    .sidebar-collapsed .header {
+      margin-left: 80px;
+    }
 
     .header-left {
       display: flex;
@@ -270,29 +558,38 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       justify-content: center;
       cursor: pointer;
       font-size: 20px;
-      color: #475569;
+      color: #cbd5e1;
       border-radius: 10px;
-      transition: all 0.3s ease;
-      background: #f8fafc;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      background: rgba(255,255,255,0.1);
     }
 
     .toggle-btn:hover {
-      background: #e2e8f0;
-      color: #10b981;
+      background: rgba(59, 130, 246, 0.3);
+      color: #fff;
       transform: scale(1.05);
     }
 
     .header-title {
-      font-size: 24px;
-      font-weight: 700;
-      color: #1e293b;
+      font-size: 20px;
+      font-weight: 600;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .header-logos {
       display: flex;
       align-items: center;
       gap: 12px;
     }
 
-    .header-title i {
-      color: #10b981;
+    .header-logo {
+      height: 35px;
+      width: auto;
+      object-fit: contain;
     }
 
     .header-right {
@@ -307,7 +604,8 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
 
     .header-info .role {
       font-size: 13px;
-      color: #64748b;
+      color: #cbd5e1;
+      font-weight: 500;
     }
 
     .header-info .time {
@@ -317,7 +615,7 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
 
     .staff-badge {
       padding: 8px 16px;
-      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.3) 0%, rgba(37, 99, 235, 0.3) 100%);
       color: white;
       border-radius: 20px;
       font-size: 13px;
@@ -325,18 +623,76 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       display: flex;
       align-items: center;
       gap: 6px;
+      border: 1px solid rgba(255,255,255,0.1);
+      backdrop-filter: blur(10px);
     }
 
     /* Content */
     .content {
       margin-left: 280px;
       padding: 32px;
-      transition: all 0.3s ease;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
       min-height: calc(100vh - 70px);
       background: #ffffff;
     }
 
-    .content.collapsed { margin-left: 80px; }
+    .sidebar-collapsed .content {
+      margin-left: 80px;
+    }
+
+    /* Greeting Section */
+    .greeting-card {
+      background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+      border-radius: 16px;
+      padding: 32px;
+      margin-bottom: 32px;
+      color: white;
+      box-shadow: 0 8px 32px rgba(59, 130, 246, 0.3);
+      animation: fadeInDown 0.6s ease;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .greeting-card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 200px;
+      height: 200px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 50%;
+      transform: translate(60px, -60px);
+    }
+
+    .greeting-card::after {
+      content: '';
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 150px;
+      height: 150px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 50%;
+      transform: translate(-40px, 40px);
+    }
+
+    .greeting-content {
+      position: relative;
+      z-index: 2;
+    }
+
+    .greeting-content h2 {
+      font-size: 28px;
+      margin-bottom: 8px;
+      font-weight: 700;
+    }
+
+    .greeting-content p {
+      font-size: 16px;
+      opacity: 0.9;
+      margin: 0;
+    }
 
     .dashboard-header {
       margin-bottom: 32px;
@@ -436,9 +792,255 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
     .stat-card:nth-child(2) { --gradient-start: #10b981; --gradient-end: #059669; --shadow-color: rgba(16, 185, 129, 0.3); }
     .stat-card:nth-child(3) { --gradient-start: #f59e0b; --gradient-end: #d97706; --shadow-color: rgba(245, 158, 11, 0.3); }
     .stat-card:nth-child(4) { --gradient-start: #ef4444; --gradient-end: #dc2626; --shadow-color: rgba(239, 68, 68, 0.3); }
-    .stat-card:nth-child(5) { --gradient-start: #8b5cf6; --gradient-end: #7c3aed; --shadow-color: rgba(139, 92, 246, 0.3); }
+    .stat-card:nth-child(5) { --gradient-start: #0f766e; --gradient-end: #14b8a6; --shadow-color: rgba(15, 118, 110, 0.3); }
     .stat-card:nth-child(6) { --gradient-start: #ec4899; --gradient-end: #db2777; --shadow-color: rgba(236, 72, 153, 0.3); }
     .stat-card:nth-child(7) { --gradient-start: #06b6d4; --gradient-end: #0891b2; --shadow-color: rgba(6, 182, 212, 0.3); }
+
+    /* Enhanced Request List Styles */
+.request-tabs {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 24px;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.tab-btn {
+    padding: 10px 20px;
+    border: none;
+    background: #f8fafc;
+    color: #64748b;
+    border-radius: 8px 8px 0 0;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 14px;
+    transition: all 0.3s ease;
+    border-bottom: 2px solid transparent;
+}
+
+.tab-btn.active {
+    background: #3b82f6;
+    color: white;
+    border-bottom: 2px solid #1d4ed8;
+}
+
+.tab-btn:hover:not(.active) {
+    background: #e2e8f0;
+    color: #374151;
+}
+
+.request-list {
+    max-height: 400px;
+    overflow-y: auto;
+}
+
+.request-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 20px;
+    border-radius: 12px;
+    margin-bottom: 12px;
+    transition: all 0.3s ease;
+    border: 1px solid;
+}
+
+.request-item:hover {
+    transform: translateX(4px);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+}
+
+.request-item.pending {
+    background: #fffbeb;
+    border-color: #fef3c7;
+}
+
+.request-item.approved {
+    background: #f0fdf4;
+    border-color: #d1fae5;
+}
+
+.request-item.rejected {
+    background: #fef2f2;
+    border-color: #fee2e2;
+}
+
+.request-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    flex-shrink: 0;
+}
+
+.request-item.pending .request-icon {
+    background: #f59e0b;
+    color: white;
+}
+
+.request-item.approved .request-icon {
+    background: #10b981;
+    color: white;
+}
+
+.request-item.rejected .request-icon {
+    background: #ef4444;
+    color: white;
+}
+
+.request-details {
+    flex: 1;
+}
+
+.request-details h4 {
+    margin: 0 0 8px 0;
+    font-size: 16px;
+    color: #1e293b;
+    font-weight: 600;
+}
+
+.request-details p {
+    margin: 0 0 8px 0;
+    font-size: 14px;
+    color: #64748b;
+}
+
+.request-details small {
+    color: #94a3b8;
+    font-size: 12px;
+}
+
+.request-status {
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.pending-status {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.approved-status {
+    background: #d1fae5;
+    color: #065f46;
+}
+
+.rejected-status {
+    background: #fee2e2;
+    color: #991b1b;
+}
+
+    .recent-notifications {
+      border-top: 1px solid #e2e8f0;
+      padding-top: 20px;
+    }
+
+    .recent-notifications h3 {
+      font-size: 16px;
+      color: #1e293b;
+      margin-bottom: 16px;
+      font-weight: 600;
+    }
+
+    .staff-notification {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      transition: background 0.2s ease;
+    }
+
+    .staff-notification:hover {
+      background: #f8fafc;
+    }
+
+    .staff-notification.success {
+      background: #f0fdf4;
+      border-left: 3px solid #10b981;
+    }
+
+    .staff-notification.error {
+      background: #fef2f2;
+      border-left: 3px solid #ef4444;
+    }
+
+    .staff-notification.info {
+      background: #eff6ff;
+      border-left: 3px solid #3b82f6;
+    }
+
+    .staff-notification .notification-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+
+    .staff-notification.success .notification-icon {
+      background: #10b981;
+      color: white;
+    }
+
+    .staff-notification.error .notification-icon {
+      background: #ef4444;
+      color: white;
+    }
+
+    .staff-notification.info .notification-icon {
+      background: #3b82f6;
+      color: white;
+    }
+
+    .notification-text {
+      flex: 1;
+      font-size: 14px;
+      color: #374151;
+    }
+
+    .notification-time {
+      font-size: 12px;
+      color: #94a3b8;
+      flex-shrink: 0;
+    }
+
+    .no-requests-message {
+      text-align: center;
+      padding: 40px 20px;
+      color: #94a3b8;
+      border-top: 1px solid #e2e8f0;
+      margin-top: 20px;
+    }
+
+    .no-requests-message i {
+      font-size: 48px;
+      margin-bottom: 16px;
+      opacity: 0.3;
+    }
+
+    .no-requests-message p {
+      margin: 0 0 8px 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .no-requests-message small {
+      font-size: 14px;
+      opacity: 0.7;
+    }
 
     /* Quick Actions */
     .quick-actions {
@@ -448,6 +1050,7 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       box-shadow: 0 4px 20px rgba(0,0,0,0.08);
       animation: fadeInUp 0.6s ease 0.7s both;
       border: 1px solid #e2e8f0;
+      margin-bottom: 32px;
     }
 
     .quick-actions h2 {
@@ -460,7 +1063,7 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
     }
 
     .quick-actions h2 i {
-      color: #10b981;
+      color: #3b82f6;
     }
 
     .action-grid {
@@ -484,15 +1087,399 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
     }
 
     .action-btn:hover {
-      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
       color: white;
-      border-color: #10b981;
+      border-color: #3b82f6;
       transform: translateY(-4px);
-      box-shadow: 0 8px 20px rgba(16, 185, 129, 0.3);
+      box-shadow: 0 8px 20px rgba(59, 130, 246, 0.3);
     }
 
     .action-btn i {
       font-size: 24px;
+    }
+
+    /* Dashboard Sections */
+    .dashboard-sections {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+    }
+
+    .recent-students, .active-candidates {
+      background: white;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+      animation: fadeInUp 0.6s ease 0.8s both;
+      border: 1px solid #e2e8f0;
+    }
+
+    .recent-students h2, .active-candidates h2 {
+      font-size: 20px;
+      color: #1e293b;
+      margin-bottom: 24px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 16px;
+      border-bottom: 2px solid #f1f5f9;
+    }
+
+    .recent-students h2 i {
+      color: #3b82f6;
+    }
+
+    .active-candidates h2 i {
+      color: #10b981;
+    }
+
+    .student-item, .candidate-item {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 16px;
+      border-radius: 12px;
+      margin-bottom: 12px;
+      transition: all 0.3s ease;
+      border: 1px solid transparent;
+    }
+
+    .student-item:last-child, .candidate-item:last-child {
+      margin-bottom: 0;
+    }
+
+    .student-item:hover, .candidate-item:hover {
+      background: #f8fafc;
+      border-color: #e2e8f0;
+      transform: translateX(4px);
+    }
+
+    .student-avatar, .candidate-avatar {
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-weight: 600;
+      font-size: 16px;
+      flex-shrink: 0;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+      transition: all 0.3s ease;
+      overflow: hidden;
+    }
+
+    .candidate-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .student-avatar {
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+    }
+
+    .candidate-avatar {
+      background: linear-gradient(135deg, #10b981, #059669);
+    }
+
+    .student-item:hover .student-avatar,
+    .candidate-item:hover .candidate-avatar {
+      transform: scale(1.1) rotate(5deg);
+    }
+
+    .student-info, .candidate-info {
+      flex: 1;
+    }
+
+    .student-info h4, .candidate-info h4 {
+      margin: 0 0 4px 0;
+      font-size: 16px;
+      color: #1e293b;
+      font-weight: 600;
+    }
+
+    .student-info p, .candidate-info p {
+      margin: 0;
+      font-size: 14px;
+      color: #64748b;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .info-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      background: #f1f5f9;
+      color: #475569;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-top: 6px;
+    }
+
+    .info-badge i {
+      font-size: 11px;
+    }
+
+    .empty-list {
+      text-align: center;
+      padding: 40px 20px;
+      color: #94a3b8;
+    }
+
+    .empty-list i {
+      font-size: 48px;
+      margin-bottom: 12px;
+      opacity: 0.3;
+    }
+
+    .empty-list p {
+      font-size: 14px;
+      margin: 0;
+    }
+
+    /* Shared section headers */
+    .section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+    }
+
+    .section-header h2 {
+      font-size: 20px;
+      color: #1e293b;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0;
+    }
+
+    .section-header h2 i {
+      color: #3b82f6;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .total-records {
+      background: #f1f5f9;
+      color: #475569;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    /* Live Tally Section Styles */
+    .live-tally-section {
+      background: white;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+      margin-bottom: 32px;
+      border: 1px solid #e2e8f0;
+      animation: fadeInUp 0.6s ease 0.9s both;
+    }
+    
+    .tally-container {
+      margin-top: 16px;
+    }
+    
+    .tally-card {
+      background: #f8fafc;
+      border-radius: 12px;
+      padding: 20px;
+      border: 1px solid #e2e8f0;
+      transition: all 0.3s ease;
+      height: 100%;
+    }
+    
+    .tally-card:hover {
+      transform: translateY(-5px);
+      box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+    }
+    
+    .tally-card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 15px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    
+    .tally-card-header h6 {
+      margin: 0;
+      color: #1e293b;
+      font-weight: 600;
+    }
+    
+    .total-votes {
+      background: #3b82f6;
+      color: white;
+      padding: 4px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    
+    .leading-candidate {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    
+    .candidate-avatar-sm {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-weight: 700;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .candidate-avatar-sm img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: inherit;
+    }
+    
+    .candidate-info-sm {
+      flex: 1;
+    }
+    
+    .candidate-info-sm strong {
+      display: block;
+      font-size: 14px;
+      color: #1e293b;
+    }
+    
+    .candidate-info-sm small {
+      font-size: 11px;
+    }
+    
+    .vote-count-sm {
+      background: #10b981;
+      color: white;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    
+    .progress {
+      background: #e2e8f0;
+      border-radius: 4px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    
+    .progress-bar {
+      background: linear-gradient(135deg, #3b82f6, #2563eb);
+      transition: width 0.6s ease;
+    }
+
+    /* Winners Dashboard Section Styles */
+    .winners-dashboard-section {
+      background: white;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+      margin-bottom: 32px;
+      border: 1px solid #e2e8f0;
+      animation: fadeInUp 0.6s ease 1s both;
+    }
+    
+    .winners-container {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 20px;
+    }
+    
+    .election-winners-card {
+      background: #f8fafc;
+      border-radius: 12px;
+      padding: 20px;
+      border: 1px solid #e2e8f0;
+    }
+    
+    .election-header {
+      margin-bottom: 15px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    
+    .election-header h6 {
+      margin: 0 0 5px 0;
+      color: #1e293b;
+      font-weight: 600;
+    }
+    
+    .winners-list {
+      space-y: 10px;
+    }
+    
+    .winner-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px;
+      background: white;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      border-left: 3px solid #f59e0b;
+    }
+    
+    .winner-avatar-sm {
+      width: 32px;
+      height: 32px;
+      border-radius: 6px;
+      background: #f59e0b;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    
+    .winner-details {
+      flex: 1;
+    }
+    
+    .winner-details strong {
+      display: block;
+      font-size: 13px;
+      color: #1e293b;
+    }
+    
+    .winner-details small {
+      font-size: 11px;
+      color: #64748b;
+    }
+    
+    .party-badge-sm {
+      background: #e2e8f0;
+      color: #475569;
+      padding: 3px 8px;
+      border-radius: 10px;
+      font-size: 10px;
+      font-weight: 600;
     }
 
     /* Animations */
@@ -514,23 +1501,50 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
 
     /* Responsive */
     @media (max-width: 768px) {
-      .sidebar { transform: translateX(-100%); }
-      .sidebar.mobile-open { transform: translateX(0); }
-      .header, .content { margin-left: 0; }
+      .sidebar { 
+        transform: translateX(-100%); 
+        width: 280px;
+      }
+      .sidebar.mobile-open { 
+        transform: translateX(0); 
+      }
+      .sidebar-collapsed .sidebar {
+        width: 280px;
+        transform: translateX(-100%);
+      }
+      .sidebar-collapsed .sidebar.mobile-open {
+        transform: translateX(0);
+      }
+      .header, .content { 
+        margin-left: 0; 
+      }
+      .sidebar-collapsed .header,
+      .sidebar-collapsed .content {
+        margin-left: 0;
+      }
       .stats { grid-template-columns: 1fr; }
       .dashboard-header h1 { font-size: 24px; }
+      .header-logos { display: none; }
+      .header-title span { font-size: 16px; }
+      .dashboard-sections { grid-template-columns: 1fr; }
+      .greeting-card { padding: 24px; }
+      .greeting-content h2 { font-size: 24px; }
+      .status-stats {
+        grid-template-columns: 1fr;
+      }
     }
   </style>
 </head>
 <body>
 
+<!-- Sidebar -->
 <div class="sidebar" id="sidebar">
   <div class="sidebar-header">
     <div class="logo">
-      <div class="logo-icon"><i class="fas fa-vote-yea"></i></div>
+      <img src="../cpsc logo2.png" alt="CPSC Logo" class="logo-image">
       <div class="logo-text">
-        <h2>Voting System</h2>
-        <p>Staff Panel</p>
+        <h2>Staff Panel</h2>
+        <p>Electronic Voting System</p>
       </div>
     </div>
   </div>
@@ -546,47 +1560,83 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
   </div>
 
   <nav class="nav-menu">
-    <a href="?page=home" class="nav-item <?= (!isset($_GET['page']) || $_GET['page'] === 'home') ? 'active' : '' ?>">
-      <i class="fas fa-home"></i>
-      <span>Dashboard</span>
-    </a>
-    <a href="?page=students" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'students') ? 'active' : '' ?>">
-      <i class="fas fa-user-graduate"></i>
-      <span>Students</span>
-    </a>
-    <a href="?page=candidates" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'candidates') ? 'active' : '' ?>">
-      <i class="fas fa-users"></i>
-      <span>Candidates</span>
-    </a>
-    <a href="?page=elections" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'elections') ? 'active' : '' ?>">
-      <i class="fas fa-calendar-check"></i>
-      <span>Elections</span>
-    </a>
-    <a href="?page=positions" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'positions') ? 'active' : '' ?>">
-      <i class="fas fa-medal"></i>
-      <span>Positions</span>
-    </a>
-    <a href="?page=ballot" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'ballot') ? 'active' : '' ?>">
-      <i class="fas fa-clipboard-list"></i>
-      <span>Ballot</span>
-    </a>
-    
-    <div class="nav-divider"></div>
-    
-    <a href="../index.php" class="nav-item logout-item">
-      <i class="fas fa-sign-out-alt"></i>
-      <span>Logout</span>
-    </a>
+    <!-- MAIN Section -->
+    <div class="nav-section">
+      <div class="section-title">MAIN</div>
+      <a href="?page=home" class="nav-item <?= (!isset($_GET['page']) || $_GET['page'] === 'home') ? 'active' : '' ?>">
+        <i class="fas fa-home"></i>
+        <span>Dashboard</span>
+      </a>
+    </div>
+
+    <!-- USER MANAGEMENT Section -->
+    <div class="nav-section">
+      <div class="section-title">USER MANAGEMENT</div>
+      <a href="?page=students" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'students') ? 'active' : '' ?>">
+        <i class="fas fa-user-graduate"></i>
+        <span>Students</span>
+      </a>
+    </div>
+
+    <!-- ELECTION SYSTEM Section -->
+    <div class="nav-section">
+      <div class="section-title">ELECTION SYSTEM</div>
+      <a href="?page=elections" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'elections') ? 'active' : '' ?>">
+        <i class="fas fa-calendar-check"></i>
+        <span>Elections</span>
+      </a>
+      <a href="?page=candidates" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'candidates') ? 'active' : '' ?>">
+        <i class="fas fa-users"></i>
+        <span>Candidates</span>
+      </a>
+      <a href="?page=positions" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'positions') ? 'active' : '' ?>">
+        <i class="fas fa-medal"></i>
+        <span>Positions</span>
+      </a>
+      <a href="?page=parties" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'parties') ? 'active' : '' ?>">
+        <i class="fas fa-flag"></i>
+        <span>Parties</span>
+      </a>
+      <a href="?page=ballot" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'ballot') ? 'active' : '' ?>">
+        <i class="fas fa-clipboard-list"></i>
+        <span>Ballots</span>
+      </a>
+      <a href="?page=vote_tally" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'vote_tally') ? 'active' : '' ?>">
+        <i class="fas fa-chart-pie"></i>
+        <span>Vote Tally</span>
+      </a>
+    </div>
+
+    <!-- ACADEMIC Section -->
+    <div class="nav-section">
+      <div class="section-title">ACADEMIC</div>
+      <a href="?page=institute" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'institute') ? 'active' : '' ?>">
+        <i class="fas fa-university"></i>
+        <span>Institutes & Programs</span>
+      </a>
+    </div>
+
+    <!-- SYSTEM Section -->
+    <div class="nav-section">
+      <div class="section-title">SYSTEM</div>
+      <a href="logout.php" class="nav-item logout-item">
+        <i class="fas fa-sign-out-alt"></i>
+        <span>Logout</span>
+      </a>
+    </div>
   </nav>
 </div>
 
+<!-- Header -->
 <div class="header" id="header">
   <div class="header-left">
     <div class="toggle-btn" onclick="toggleSidebar()">
       <i class="fas fa-bars"></i>
     </div>
     <div class="header-title">
-      <i class="fas fa-chart-line"></i>
+      <div class="header-logos">
+        <img src="../cpsc-csg.png" alt="CPSC CSG Logo" class="header-logo">
+      </div>
       <span>Electronic Voting System For CPSC Student Council</span>
     </div>
   </div>
@@ -606,16 +1656,28 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
   <?php
     $page = $_GET['page'] ?? 'home';
     switch($page) {
-      case "students": include("../students.php"); break;
-      case "candidates": include("../candidate.php"); break;
-      case "elections": include("../election.php"); break;
-      case "positions": include("../positions.php"); break;
-      case "ballot": include("../ballot.php"); break;
+      case "students": include("students.php"); break;
+      case "edit_student": include("admin/edit_student.php"); break;
+      case "candidates": include("candidate.php"); break;
+      case "elections": include("election.php"); break;
+      case "positions": include("positions.php"); break;
+      case "parties": include("party.php"); break;
+      case "ballot": include("ballot.php"); break;
+      case "vote_tally": include("vote_tally.php"); break;
+      case "institute": include("institute.php"); break;
       default:
   ?>
+        <!-- Greeting Card -->
+        <div class="greeting-card">
+          <div class="greeting-content">
+            <h2>Welcome back, <?= htmlspecialchars($_SESSION["staff_username"]) ?>! 👋</h2>
+            <p>Here's what's happening with your Electronic Voting System today.</p>
+          </div>
+        </div>
+
         <div class="dashboard-header">
-          <h1>Welcome to Your Dashboard</h1>
-          <p>Overview of your Electronic Voting System</p>
+          <h1>Dashboard Overview</h1>
+          <p>Monitor and manage your voting system efficiently</p>
         </div>
 
         <div class="stats">
@@ -715,6 +1777,237 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
             </a>
           </div>
         </div>
+
+        <div class="dashboard-sections">
+          <!-- Recent Students Section -->
+          <div class="recent-students">
+            <h2><i class="fas fa-user-clock"></i> Recent Students</h2>
+            <?php if (count($recent_students) > 0): ?>
+              <?php foreach ($recent_students as $student): 
+                $first_name = $student['first_name'] ?? 'Unknown';
+                $last_name = $student['last_name'] ?? '';
+                $initials = substr($first_name, 0, 1) . substr($last_name, 0, 1);
+                $fullName = trim($first_name . ' ' . $last_name);
+                $program = $student['program_name'] ?? 'N/A';
+                $year_level = $student['year_level'] ?? '';
+              ?>
+                <div class="student-item">
+                  <div class="student-avatar"><?= $initials ?></div>
+                  <div class="student-info">
+                    <h4><?= htmlspecialchars($fullName) ?></h4>
+                    <p><?= htmlspecialchars($program) ?></p>
+                    <?php if ($year_level): ?>
+                      <span class="info-badge">
+                        <i class="fas fa-graduation-cap"></i>
+                        Year <?= htmlspecialchars($year_level) ?>
+                      </span>
+                    <?php endif; ?>
+                  </div>
+                </div>
+              <?php endforeach; ?>
+            <?php else: ?>
+              <div class="empty-list">
+                <i class="fas fa-user-graduate"></i>
+                <p>No students found</p>
+              </div>
+            <?php endif; ?>
+          </div>
+
+          <!-- Active Candidates Section -->
+          <div class="active-candidates">
+            <h2><i class="fas fa-user-check"></i> Active Candidates</h2>
+            <?php if (count($active_candidates) > 0): ?>
+              <?php foreach ($active_candidates as $candidate): 
+                $first_name = $candidate['first_name'] ?? 'Unknown';
+                $last_name = $candidate['last_name'] ?? '';
+                $initials = substr($first_name, 0, 1) . substr($last_name, 0, 1);
+                $fullName = trim($first_name . ' ' . $last_name);
+                $position = $candidate['position_name'] ?? 'N/A';
+                $party = $candidate['party_name'] ?? 'Independent';
+                $photo = dashboardCandidatePhotoUrl($candidate['photo_url'] ?? '');
+              ?>
+                <div class="candidate-item">
+                  <div class="candidate-avatar">
+                    <?php if (!empty($candidate['photo_url'])): ?>
+                      <img src="<?= htmlspecialchars($photo) ?>" alt="Candidate Photo" onerror="this.src='/uploads/default.png'">
+                    <?php else: ?>
+                      <?= $initials ?>
+                    <?php endif; ?>
+                  </div>
+                  <div class="candidate-info">
+                    <h4><?= htmlspecialchars($fullName) ?></h4>
+                    <p><?= htmlspecialchars($position) ?></p>
+                    <span class="info-badge">
+                      <i class="fas fa-flag"></i>
+                      <?= htmlspecialchars($party) ?>
+                    </span>
+                  </div>
+                </div>
+              <?php endforeach; ?>
+            <?php else: ?>
+              <div class="empty-list">
+                <i class="fas fa-users"></i>
+                <p>No candidates found</p>
+              </div>
+            <?php endif; ?>
+          </div>
+        </div>
+
+        <!-- Live Vote Tally Section -->
+        <div class="live-tally-section">
+          <div class="section-header">
+            <h2><i class="fas fa-chart-line"></i> Live Election Tally</h2>
+            <div class="header-actions">
+              <span class="total-records">Real-time Updates</span>
+            </div>
+          </div>
+          
+          <div class="tally-container">
+            <?php if ($active_election): ?>
+              <div class="election-info mb-3 p-3 bg-light rounded">
+                <h5 class="mb-1"><?= htmlspecialchars($active_election['name']) ?></h5>
+                <small class="text-muted">
+                  Active Election - Ends: <?= date('M j, g:i A', strtotime($active_election['end_at'])) ?>
+                </small>
+              </div>
+              
+              <div class="row">
+                <?php 
+                if (!empty($dashboard_tally)): 
+                  foreach ($dashboard_tally as $position_name => $candidates): 
+                    if (empty($candidates)) continue;
+                    
+                    $total_votes = array_sum(array_column($candidates, 'vote_count'));
+                    $top_candidate = $candidates[0];
+                ?>
+                  <div class="col-md-6 col-lg-4 mb-4">
+                    <div class="tally-card">
+                      <div class="tally-card-header">
+                        <h6><?= htmlspecialchars($position_name) ?></h6>
+                        <span class="total-votes"><?= $total_votes ?> votes</span>
+                      </div>
+                      
+                      <?php if ($top_candidate): ?>
+                        <?php $top_photo = dashboardCandidatePhotoUrl($top_candidate['photo_url'] ?? ''); ?>
+                        <?php $top_initial = substr($top_candidate['candidate_name'], 0, 1); ?>
+                        <div class="leading-candidate">
+                          <div class="candidate-avatar-sm">
+                            <?php if (!empty($top_candidate['photo_url'])): ?>
+                              <img src="<?= htmlspecialchars($top_photo) ?>" alt="Candidate Photo" onerror="this.src='/uploads/default.png'">
+                            <?php else: ?>
+                              <?= $top_initial ?>
+                            <?php endif; ?>
+                          </div>
+                          <div class="candidate-info-sm">
+                            <strong><?= htmlspecialchars($top_candidate['candidate_name']) ?></strong>
+                            <?php if ($top_candidate['party_name']): ?>
+                              <small class="text-muted d-block"><?= $top_candidate['party_name'] ?></small>
+                            <?php endif; ?>
+                          </div>
+                          <div class="vote-count-sm">
+                            <?= $top_candidate['vote_count'] ?> votes
+                          </div>
+                        </div>
+                        
+                        <?php
+                        $percentage = $total_votes > 0 ? ($top_candidate['vote_count'] / $total_votes) * 100 : 0;
+                        ?>
+                        <div class="progress mb-2" style="height: 8px;">
+                          <div class="progress-bar" style="width: <?= $percentage ?>%"></div>
+                        </div>
+                        
+                        <div class="text-muted small">
+                          Leading with <?= round($percentage, 1) ?>% of <?= $total_votes ?> total votes
+                        </div>
+                      <?php else: ?>
+                        <div class="text-center text-muted py-3">
+                          <i class="fas fa-users fa-2x mb-2"></i>
+                          <p>No candidates</p>
+                        </div>
+                      <?php endif; ?>
+                    </div>
+                  </div>
+                <?php 
+                  endforeach; 
+                else: 
+                ?>
+                  <div class="col-12">
+                    <div class="text-center py-4">
+                      <i class="fas fa-chart-bar fa-3x text-muted mb-3"></i>
+                      <h5>No Votes Yet</h5>
+                      <p class="text-muted">No votes have been cast in this election yet.</p>
+                    </div>
+                  </div>
+                <?php endif; ?>
+              </div>
+              
+              <div class="text-center mt-3">
+                <a href="?page=vote_tally&election_id=<?= $active_election['election_id'] ?>" class="btn btn-primary btn-sm">
+                  <i class="fas fa-external-link-alt me-1"></i>
+                  View Full Tally
+                </a>
+              </div>
+              
+            <?php else: ?>
+              <div class="text-center py-4">
+                <i class="fas fa-chart-bar fa-3x text-muted mb-3"></i>
+                <h5>No Active Election</h5>
+                <p class="text-muted">There are no ongoing elections at the moment.</p>
+                <a href="?page=elections" class="btn btn-outline-primary btn-sm">
+                  Manage Elections
+                </a>
+              </div>
+            <?php endif; ?>
+          </div>
+        </div>
+
+        <!-- Recent Winners Section -->
+        <div class="winners-dashboard-section">
+          <div class="section-header">
+            <h2><i class="fas fa-trophy"></i> Recent Election Winners</h2>
+            <div class="header-actions">
+              <a href="?page=vote_tally" class="btn btn-outline-primary btn-sm">View All</a>
+            </div>
+          </div>
+          
+          <div class="winners-container">
+            <?php if (!empty($election_winners)): ?>
+              <?php foreach (array_slice($election_winners, 0, 2) as $election_id => $election_data): ?>
+                <div class="election-winners-card">
+                  <div class="election-header">
+                    <h6><?= htmlspecialchars($election_data['election_name']) ?></h6>
+                    <small class="text-muted">
+                      Ended: <?= date('M j, Y', strtotime($election_data['end_at'])) ?>
+                    </small>
+                  </div>
+                  
+                  <div class="winners-list">
+                    <?php foreach (array_slice($election_data['winners'], 0, 3) as $winner): ?>
+                      <div class="winner-item">
+                        <div class="winner-avatar-sm">
+                          <i class="fas fa-crown"></i>
+                        </div>
+                        <div class="winner-details">
+                          <strong><?= htmlspecialchars($winner['candidate_name']) ?></strong>
+                          <small><?= htmlspecialchars($winner['position_name']) ?></small>
+                        </div>
+                        <?php if ($winner['party_name']): ?>
+                          <span class="party-badge-sm"><?= $winner['party_name'] ?></span>
+                        <?php endif; ?>
+                      </div>
+                    <?php endforeach; ?>
+                  </div>
+                </div>
+              <?php endforeach; ?>
+            <?php else: ?>
+              <div class="text-center py-4 w-100">
+                <i class="fas fa-trophy fa-3x text-muted mb-3"></i>
+                <h5>No Election Winners Yet</h5>
+                <p class="text-muted">Completed election results will appear here.</p>
+              </div>
+            <?php endif; ?>
+          </div>
+        </div>
   <?php
         break;
     }
@@ -722,12 +2015,12 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
 </div>
 
 <script>
-  function toggleSidebar() {
-    document.getElementById("sidebar").classList.toggle("collapsed");
-    document.getElementById("header").classList.toggle("collapsed");
-    document.getElementById("content").classList.toggle("collapsed");
-  }
 
+  // Simplified toggle function using root-level class
+  function toggleSidebar() {
+    const isCollapsed = document.documentElement.classList.toggle('sidebar-collapsed');
+    localStorage.setItem('sidebarCollapsed', isCollapsed);
+  }
   
   function updateTime() {
     const now = new Date();
@@ -739,18 +2032,39 @@ $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
       hour: '2-digit',
       minute: '2-digit'
     };
-    document.getElementById('currentTime').textContent = now.toLocaleDateString('en-US', options);
+    const timeElement = document.getElementById('currentTime');
+    if (timeElement) {
+      timeElement.textContent = now.toLocaleDateString('en-US', options);
+    }
   }
-  
-  updateTime();
-  setInterval(updateTime, 60000);
 
-  // Mobile sidebar toggle
-  if (window.innerWidth <= 768) {
-    document.querySelector('.toggle-btn').addEventListener('click', function() {
-      document.getElementById('sidebar').classList.toggle('mobile-open');
-    });
-  }
+  // Initialize time and mobile behavior
+  document.addEventListener('DOMContentLoaded', function() {
+    updateTime();
+    setInterval(updateTime, 60000);
+
+    // Mobile sidebar toggle
+    if (window.innerWidth <= 768) {
+      const toggleBtn = document.querySelector('.toggle-btn');
+      const sidebar = document.getElementById('sidebar');
+      
+      if (toggleBtn && sidebar) {
+        toggleBtn.addEventListener('click', function(e) {
+          e.stopPropagation();
+          sidebar.classList.toggle('mobile-open');
+        });
+        
+        // Close sidebar when clicking outside on mobile
+        document.addEventListener('click', function(event) {
+          if (window.innerWidth <= 768) {
+            if (!sidebar.contains(event.target) && !toggleBtn.contains(event.target)) {
+              sidebar.classList.remove('mobile-open');
+            }
+          }
+        });
+      }
+    }
+  });
 </script>
 
 </body>

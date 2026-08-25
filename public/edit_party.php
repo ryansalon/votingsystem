@@ -1,8 +1,10 @@
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
+require_role(['admin', 'staff']);
 
 // Handle Edit Party form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_party'])) {
+    verify_csrf();
     $party_id = $_POST['party_id'];
     $name = $_POST['party_name'];
     $acronym = $_POST['acronym'];
@@ -25,10 +27,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_party'])) {
 
         echo "<div class='alert success'><i class='fas fa-check-circle'></i> Party updated successfully!</div>";
     } catch (PDOException $e) {
+        error_log('edit_party.php: ' . $e->getMessage());
         if ($e->getCode() == 23000) {
             echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Party name or acronym already exists!</div>";
         } else {
-            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error updating party: " . $e->getMessage() . "</div>";
+            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
         }
     }
 }
@@ -391,6 +394,7 @@ if (!$party) {
         </div>
 
         <form class="form-card" method="POST">
+            <?= csrf_field() ?>
             <h2><i class="fas fa-edit"></i> Edit Party Information</h2>
             
             <input type="hidden" name="party_id" value="<?= $party['party_id'] ?>">

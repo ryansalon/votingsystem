@@ -1,15 +1,18 @@
 <?php
-session_start();
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
 
 $error = "";
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    $username = trim($_POST["username"]);
-    $password = trim($_POST["password"]);
-    $login_type = trim($_POST["login_type"]); // 'admin' or 'staff'
+    verify_csrf();
+    $username = trim($_POST["username"] ?? '');
+    $password = trim($_POST["password"] ?? '');
+    $login_type = trim($_POST["login_type"] ?? ''); // 'admin' or 'staff'
 
-    if ($username && $password && $login_type) {
+    // Whitelist login_type before querying
+    if (!in_array($login_type, ['admin', 'staff'], true)) {
+        $error = "Invalid login type selected.";
+    } elseif ($username && $password) {
         $sql = "SELECT * FROM user WHERE username = ? AND role = ?";
         $stmt = $pdo->prepare($sql);
         $stmt->execute([$username, $login_type]);
@@ -21,20 +24,22 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     $_SESSION["admin_id"] = $user["user_id"];
                     $_SESSION["admin_username"] = $user["username"];
                     $_SESSION["role"] = $user["role"];
-                    header("Location: ../admin/admin_index.php"); // Fixed path
+                    login_session_regenerate();
+                    header("Location: admin/admin_index.php");
                     exit;
-                } elseif ($login_type === "staff") {
+                } else {
                     $_SESSION["staff_id"] = $user["user_id"];
                     $_SESSION["staff_username"] = $user["username"];
                     $_SESSION["role"] = $user["role"];
+                    login_session_regenerate();
                     header("Location: staff_index.php"); // Already in public folder
                     exit;
                 }
             } else {
-                $error = "Invalid password.";
+                $error = "Invalid username or password.";
             }
         } else {
-            $error = "No account found with that username for selected role.";
+            $error = "Invalid username or password.";
         }
     } else {
         $error = "Please fill in all fields.";
@@ -306,6 +311,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
             <!-- Login Form -->
             <form method="POST" class="space-y-4">
+                <?= csrf_field() ?>
                 <input type="hidden" id="login_type" name="login_type" value="admin">
                 
                 <div>
@@ -333,7 +339,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         <input type="checkbox" id="showPassword" class="rounded bg-gray-700 border-gray-600 text-amber-500 focus:ring-amber-500 mr-2">
                         <span>Show Password</span>
                     </label>
-                    <a href="forgot_password.php" class="text-amber-400 hover:text-amber-300 font-medium transition-colors">Forgot Password?</a>
+                    <a href="forgot_password_admin.php" class="text-amber-400 hover:text-amber-300 font-medium transition-colors">Forgot Password?</a>
                 </div>
 
                 <button type="submit" id="submitButton" class="btn-admin w-full py-3.5 rounded-lg font-semibold text-white shadow-lg mt-2 flex items-center justify-center">

@@ -1,37 +1,110 @@
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
+
+require_role(['admin', 'staff']);
+
+// Fix any NULL status values in the database
+try {
+    $fix_stmt = $pdo->prepare("UPDATE election SET status = 'inactive' WHERE status IS NULL");
+    $fix_stmt->execute();
+    $fixed_count = $fix_stmt->rowCount();
+    if ($fixed_count > 0) {
+        error_log("Fixed {$fixed_count} elections with NULL status");
+    }
+} catch (PDOException $e) {
+    error_log("Fix NULL status error: " . $e->getMessage());
+}
+
+// Function to check for overlapping elections
+function hasOverlappingElection($pdo, $start_at, $end_at, $exclude_election_id = null) {
+    try {
+        $sql = "
+            SELECT COUNT(*) 
+            FROM election 
+            WHERE (
+                (start_at <= ? AND end_at >= ?) OR  -- New election starts during existing election
+                (start_at <= ? AND end_at >= ?) OR  -- New election ends during existing election
+                (start_at >= ? AND end_at <= ?)     -- New election completely within existing election
+            )
+        ";
+        
+        $params = [$start_at, $start_at, $end_at, $end_at, $start_at, $end_at];
+        
+        if ($exclude_election_id) {
+            $sql .= " AND election_id != ?";
+            $params[] = $exclude_election_id;
+        }
+        
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        
+        return $stmt->fetchColumn() > 0;
+    } catch (PDOException $e) {
+        error_log("Check overlapping election error: " . $e->getMessage());
+        return false;
+    }
+}
 
 // Handle Edit Election form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_election'])) {
+    verify_csrf();
     $election_id = $_POST['election_id'];
-    $name = $_POST['election_name'];
+    $name = trim($_POST['election_name']);
     $start_at = $_POST['start_at'];
     $end_at = $_POST['end_at'];
     $status = $_POST['status'];
-    $user_id = $_POST['user_id'];
+    
+    $admin_username = $_SESSION['admin_username'] ?? 'Unknown Admin';
 
-    try {
-        $stmt = $pdo->prepare("
-            UPDATE election 
-            SET name = :name, 
-                start_at = :start_at, 
-                end_at = :end_at, 
-                status = :status, 
-                user_id = :user_id
-            WHERE election_id = :election_id
-        ");
-        $stmt->execute([
-            'name' => $name,
-            'start_at' => $start_at,
-            'end_at' => $end_at,
-            'status' => $status,
-            'user_id' => $user_id,
-            'election_id' => $election_id
-        ]);
+    // Validate inputs
+    if (empty($name) || empty($start_at) || empty($end_at)) {
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Please fill in all required fields!</div>";
+    } else {
+        // Validate dates
+        $start_timestamp = strtotime($start_at);
+        $end_timestamp = strtotime($end_at);
+        
+        if ($end_timestamp <= $start_timestamp) {
+            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> End date must be after start date!</div>";
+        } else {
+            // Check for overlapping elections (excluding current election)
+            if (hasOverlappingElection($pdo, $start_at, $end_at, $election_id)) {
+                echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Another election already exists during the selected date and time range! Please choose a different time period.</div>";
+            } else {
+                try {
+                    $stmt = $pdo->prepare("
+                        UPDATE election 
+                        SET name = :name, 
+                            start_at = :start_at, 
+                            end_at = :end_at, 
+                            status = :status
+                        WHERE election_id = :election_id
+                    ");
+                    $stmt->execute([
+                        'name' => $name,
+                        'start_at' => $start_at,
+                        'end_at' => $end_at,
+                        'status' => $status,
+                        'election_id' => $election_id
+                    ]);
 
-        echo "<div class='alert success'><i class='fas fa-check-circle'></i> Election updated successfully!</div>";
-    } catch (PDOException $e) {
-        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error updating election: " . $e->getMessage() . "</div>";
+                    echo "<div class='alert success'><i class='fas fa-check-circle'></i> Election updated successfully by {$admin_username}!</div>";
+                    
+                    // Refresh election data after successful update
+                    $stmt = $pdo->prepare("
+                        SELECT election_id, name, start_at, end_at, status, user_id
+                        FROM election 
+                        WHERE election_id = ?
+                    ");
+                    $stmt->execute([$election_id]);
+                    $election = $stmt->fetch(PDO::FETCH_ASSOC);
+                    
+                } catch (PDOException $e) {
+                    error_log("Update election error: " . $e->getMessage());
+                    echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
+                }
+            }
+        }
     }
 }
 
@@ -39,19 +112,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_election'])) {
 $election = null;
 if (isset($_GET['id'])) {
     $election_id = $_GET['id'];
-    $stmt = $pdo->prepare("
-        SELECT election_id, name, start_at, end_at, status, user_id
-        FROM election 
-        WHERE election_id = ?
-    ");
-    $stmt->execute([$election_id]);
-    $election = $stmt->fetch(PDO::FETCH_ASSOC);
+    
+    // Validate election ID
+    if (!is_numeric($election_id) || $election_id <= 0) {
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Invalid election ID!</div>";
+    } else {
+        try {
+            $stmt = $pdo->prepare("
+                SELECT election_id, name, start_at, end_at, status, user_id
+                FROM election 
+                WHERE election_id = ?
+            ");
+            $stmt->execute([$election_id]);
+            $election = $stmt->fetch(PDO::FETCH_ASSOC);
+            
+            // If status is NULL, set a default value for display
+            if ($election && $election['status'] === null) {
+                $election['status'] = 'inactive';
+            }
+            
+            if (!$election) {
+                echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Election not found!</div>";
+            }
+        } catch (PDOException $e) {
+            error_log("Edit election error: " . $e->getMessage());
+            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error loading election data!</div>";
+        }
+    }
+} else {
+    echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> No election ID specified!</div>";
 }
 
-// Redirect if no election found
+// Don't redirect immediately, show error message first
 if (!$election) {
-    header('Location: admin_index.php?page=elections&error=not_found');
-    exit();
+    echo "<script>setTimeout(function() { window.location.href = 'admin_index.php?page=elections&error=not_found'; }, 3000);</script>";
 }
 ?>
 <!DOCTYPE html>
@@ -96,6 +190,11 @@ if (!$election) {
             background: linear-gradient(135deg, #fee2e2 0%, #fecaca 100%);
             color: #991b1b;
             border-left: 4px solid #dc2626;
+        }
+        .alert.warning {
+            background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+            color: #92400e;
+            border-left: 4px solid #d97706;
         }
 
         @keyframes slideDown {
@@ -357,6 +456,25 @@ if (!$election) {
             color: #374151;
         }
 
+        /* Duplicate Warning */
+        .duplicate-warning {
+            background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+            border: 2px solid #d97706;
+            border-radius: 12px;
+            padding: 16px 20px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            color: #92400e;
+            font-weight: 500;
+        }
+
+        .duplicate-warning i {
+            color: #d97706;
+            font-size: 18px;
+        }
+
         @media (max-width: 768px) {
             .form-grid {
                 grid-template-columns: 1fr;
@@ -387,7 +505,18 @@ if (!$election) {
             </a>
         </div>
 
-        <form class="form-card" method="POST">
+        <!-- Duplicate Election Warning -->
+        <div class="duplicate-warning">
+            <i class="fas fa-exclamation-triangle"></i>
+            <div>
+                <strong>Important:</strong> The system will prevent duplicate elections. 
+                You cannot schedule an election that overlaps with existing election dates and times.
+            </div>
+        </div>
+
+        <?php if ($election): ?>
+        <form class="form-card" method="POST" id="editElectionForm">
+            <?= csrf_field() ?>
             <h2><i class="fas fa-edit"></i> Edit Election Information</h2>
             
             <input type="hidden" name="election_id" value="<?= $election['election_id'] ?>">
@@ -416,6 +545,10 @@ if (!$election) {
                             </span>
                         </span>
                     </div>
+                    <div class="preview-item">
+                        <i class="fas fa-user"></i>
+                        <span><strong>Created by User ID:</strong> <?= htmlspecialchars($election['user_id']) ?></span>
+                    </div>
                 </div>
             </div>
             
@@ -428,13 +561,13 @@ if (!$election) {
 
                 <div class="form-group">
                     <label><i class="fas fa-calendar-alt"></i> Start Date & Time</label>
-                    <input type="datetime-local" name="start_at" 
+                    <input type="datetime-local" name="start_at" id="start_at"
                            value="<?= date('Y-m-d\TH:i', strtotime($election['start_at'])) ?>" required>
                 </div>
 
                 <div class="form-group">
                     <label><i class="fas fa-calendar-times"></i> End Date & Time</label>
-                    <input type="datetime-local" name="end_at" 
+                    <input type="datetime-local" name="end_at" id="end_at"
                            value="<?= date('Y-m-d\TH:i', strtotime($election['end_at'])) ?>" required>
                 </div>
 
@@ -445,16 +578,10 @@ if (!$election) {
                         <option value="inactive" <?= $election['status'] == 'inactive' ? 'selected' : '' ?>>Inactive</option>
                     </select>
                 </div>
-
-                <div class="form-group">
-                    <label><i class="fas fa-user"></i> User ID</label>
-                    <input type="text" name="user_id" placeholder="Enter user ID" 
-                           value="<?= htmlspecialchars($election['user_id']) ?>" required>
-                </div>
             </div>
 
             <div class="button-group">
-                <button type="submit" name="edit_election" class="submit-btn">
+                <button type="submit" name="edit_election" class="submit-btn" id="submitBtn">
                     <i class="fas fa-save"></i>
                     Update Election
                 </button>
@@ -464,11 +591,12 @@ if (!$election) {
                 </a>
             </div>
         </form>
+        <?php endif; ?>
     </div>
 
     <script>
         // Form validation
-        document.querySelector('form').addEventListener('submit', function(e) {
+        document.querySelector('form')?.addEventListener('submit', function(e) {
             const startAt = new Date(document.querySelector('input[name="start_at"]').value);
             const endAt = new Date(document.querySelector('input[name="end_at"]').value);
             
@@ -490,24 +618,51 @@ if (!$election) {
         const startInput = document.querySelector('input[name="start_at"]');
         const endInput = document.querySelector('input[name="end_at"]');
 
-        startInput.addEventListener('change', function() {
-            const startDate = new Date(this.value);
-            const endDate = new Date(endInput.value);
+        if (startInput && endInput) {
+            startInput.addEventListener('change', function() {
+                const startDate = new Date(this.value);
+                const endDate = new Date(endInput.value);
+                
+                if (endDate <= startDate) {
+                    endInput.value = '';
+                    alert('Please select an end date after the start date.');
+                }
+            });
+
+            endInput.addEventListener('change', function() {
+                const startDate = new Date(startInput.value);
+                const endDate = new Date(this.value);
+                
+                if (endDate <= startDate) {
+                    this.value = '';
+                    alert('End date must be after start date.');
+                }
+            });
+        }
+
+        // Check for duplicate elections before form submission (optional enhancement)
+        document.getElementById('editElectionForm')?.addEventListener('submit', function(e) {
+            const submitBtn = document.getElementById('submitBtn');
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking for duplicates...';
             
-            if (endDate <= startDate) {
-                endInput.value = '';
-                alert('Please select an end date after the start date.');
-            }
+            // Small delay to show the loading state
+            setTimeout(() => {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = '<i class="fas fa-save"></i> Update Election';
+            }, 1000);
         });
 
-        endInput.addEventListener('change', function() {
-            const startDate = new Date(startInput.value);
-            const endDate = new Date(this.value);
+        // Show current time in local timezone for reference
+        document.addEventListener('DOMContentLoaded', function() {
+            const now = new Date();
+            console.log('Current server time (local):', now.toLocaleString());
             
-            if (endDate <= startDate) {
-                this.value = '';
-                alert('End date must be after start date.');
-            }
+            // Update form values if election data was refreshed after successful update
+            <?php if ($election && $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_election'])): ?>
+                // Scroll to top to show success message
+                window.scrollTo(0, 0);
+            <?php endif; ?>
         });
     </script>
 </body>

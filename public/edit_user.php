@@ -1,5 +1,7 @@
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
+
+require_admin();
 
 // Get user ID from URL
 $user_id = $_GET['id'] ?? null;
@@ -11,47 +13,54 @@ if (!$user_id) {
 
 // Handle form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_user'])) {
+    verify_csrf();
     $username = $_POST['username'];
     $email    = $_POST['email'];
     $role     = $_POST['role'];
-    
-    try {
-        // Update password only if provided
-        if (!empty($_POST['password'])) {
-            $password_hash = password_hash($_POST['password'], PASSWORD_DEFAULT);
-            $stmt = $pdo->prepare("UPDATE users 
-                SET username = :username, 
-                    email = :email, 
-                    role = :role,
-                    password_hash = :password_hash
-                WHERE user_id = :user_id");
-            $stmt->execute([
-                'username'      => $username,
-                'email'         => $email,
-                'role'          => $role,
-                'password_hash' => $password_hash,
-                'user_id'       => $user_id
-            ]);
-        } else {
-            $stmt = $pdo->prepare("UPDATE users 
-                SET username = :username, 
-                    email = :email, 
-                    role = :role
-                WHERE user_id = :user_id");
-            $stmt->execute([
-                'username' => $username,
-                'email'    => $email,
-                'role'     => $role,
-                'user_id'  => $user_id
-            ]);
-        }
-        
-        $success_message = "User account updated successfully!";
-    } catch (PDOException $e) {
-        if ($e->getCode() == 23000) {
-            $error_message = "Username or email already exists!";
-        } else {
-            $error_message = "Error updating user account!";
+
+    $allowed_roles = ['admin', 'staff'];
+    if (!in_array($_POST['role'], $allowed_roles, true)) {
+        $error_message = "Invalid role selected!";
+    } else {
+        try {
+            // Update password only if provided
+            if (!empty($_POST['password'])) {
+                $password_hash = password_hash($_POST['password'], PASSWORD_DEFAULT);
+                $stmt = $pdo->prepare("UPDATE users
+                    SET username = :username,
+                        email = :email,
+                        role = :role,
+                        password_hash = :password_hash
+                    WHERE user_id = :user_id");
+                $stmt->execute([
+                    'username'      => $username,
+                    'email'         => $email,
+                    'role'          => $role,
+                    'password_hash' => $password_hash,
+                    'user_id'       => $user_id
+                ]);
+            } else {
+                $stmt = $pdo->prepare("UPDATE users
+                    SET username = :username,
+                        email = :email,
+                        role = :role
+                    WHERE user_id = :user_id");
+                $stmt->execute([
+                    'username' => $username,
+                    'email'    => $email,
+                    'role'     => $role,
+                    'user_id'  => $user_id
+                ]);
+            }
+
+            $success_message = "User account updated successfully!";
+        } catch (PDOException $e) {
+            error_log("Update user error: " . $e->getMessage());
+            if ($e->getCode() == 23000) {
+                $error_message = "Username or email already exists!";
+            } else {
+                $error_message = "An error occurred. Please try again.";
+            }
         }
     }
 }
@@ -567,6 +576,7 @@ if (!$user) {
         </div>
 
         <form class="form-card" method="POST">
+            <?= csrf_field() ?>
             <div class="info-card">
                 <i class="fas fa-info-circle"></i>
                 <p>Update the user account information below. Fields marked with <span style="color: #ef4444;">*</span> are required. Leave the password field empty if you don't want to change it.</p>

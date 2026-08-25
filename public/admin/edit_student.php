@@ -1,16 +1,51 @@
+
 <?php
-require_once __DIR__ . '/../../config/connect.php';
+require_once __DIR__ . '/../../config/bootstrap.php';
+
+require_role(['admin', 'staff']);
+
+// Check authentication and get user info
+$is_authenticated = true;
+$current_user_role = current_user_role();
+$current_user_id = null;
+
+if ($current_user_role === 'admin' && isset($_SESSION['admin_id'])) {
+    $current_user_id = $_SESSION['admin_id'];
+} elseif ($current_user_role === 'staff' && isset($_SESSION['staff_id'])) {
+    $current_user_id = $_SESSION['staff_id'];
+}
 
 // Get student ID from URL
 $student_id = $_GET['id'] ?? null;
 
+// FIXED: Use proper redirect
 if (!$student_id) {
-    header("Location: admin_index.php?page=students");
+    header("Location: " . ($current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php') . "?page=students");
     exit;
+}
+
+// ✅ Enhanced function to check for pending requests by specific staff
+function hasPendingRequests($student_id, $pdo, $staff_id = null) {
+    $sql = "SELECT COUNT(*) FROM pending_requests 
+            WHERE target_table = 'student' 
+            AND target_id = ? 
+            AND status = 'pending'";
+    
+    $params = [$student_id];
+    
+    if ($staff_id) {
+        $sql .= " AND requested_by = ?";
+        $params[] = $staff_id;
+    }
+    
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    return $stmt->fetchColumn() > 0;
 }
 
 // Handle form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_student'])) {
+    verify_csrf();
     $first_name   = $_POST['first_name'] ?? '';
     $middle_name  = $_POST['middle_name'] ?? '';
     $last_name    = $_POST['last_name'] ?? '';
@@ -24,22 +59,66 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_student'])) {
     $institute_name = $combo[0] ?? '';
     $program_name   = $combo[1] ?? '';
 
-    // Update password only if provided
-    if (!empty($_POST['password'])) {
-        $password_hash = password_hash($_POST['password'], PASSWORD_DEFAULT);
-        $stmt = $pdo->prepare("UPDATE student 
-            SET first_name = :first_name, 
-                middle_name = :middle_name, 
-                last_name = :last_name, 
-                institute_name = :institute_name, 
-                program_name = :program_name, 
-                year_level = :year_level,
-                semester = :semester,
-                school_year = :school_year, 
-                status = :status,
-                password_hash = :password_hash
-            WHERE student_id = :student_id");
-        $stmt->execute([
+    // ADMIN: Direct update
+    if ($current_user_role === 'admin') {
+        // Update password only if provided
+        if (!empty($_POST['password'])) {
+            $password_hash = password_hash($_POST['password'], PASSWORD_DEFAULT);
+            $stmt = $pdo->prepare("UPDATE student 
+                SET first_name = :first_name, 
+                    middle_name = :middle_name, 
+                    last_name = :last_name, 
+                    institute_name = :institute_name, 
+                    program_name = :program_name, 
+                    year_level = :year_level,
+                    semester = :semester,
+                    school_year = :school_year, 
+                    status = :status,
+                    password_hash = :password_hash
+                WHERE student_id = :student_id");
+            $stmt->execute([
+                'first_name'     => $first_name,
+                'middle_name'    => $middle_name,
+                'last_name'      => $last_name,
+                'institute_name' => $institute_name,
+                'program_name'   => $program_name,
+                'year_level'     => $year_level,
+                'semester'       => $semester,
+                'school_year'    => $school_year, 
+                'status'         => $status,
+                'password_hash'  => $password_hash,
+                'student_id'     => $student_id
+            ]);
+        } else {
+            $stmt = $pdo->prepare("UPDATE student 
+                SET first_name = :first_name, 
+                    middle_name = :middle_name, 
+                    last_name = :last_name, 
+                    institute_name = :institute_name, 
+                    program_name = :program_name, 
+                    year_level = :year_level,
+                    semester = :semester,
+                    school_year = :school_year, 
+                    status = :status
+                WHERE student_id = :student_id");
+            $stmt->execute([
+                'first_name'     => $first_name,
+                'middle_name'    => $middle_name,
+                'last_name'      => $last_name,
+                'institute_name' => $institute_name,
+                'program_name'   => $program_name,
+                'year_level'     => $year_level,
+                'semester'       => $semester,
+                'school_year'    => $school_year, 
+                'status'         => $status,
+                'student_id'     => $student_id
+            ]);
+        }
+        $success_message = "Student information updated successfully!";
+    } 
+    // STAFF: Create pending request
+    else {
+        $request_data = [
             'first_name'     => $first_name,
             'middle_name'    => $middle_name,
             'last_name'      => $last_name,
@@ -47,38 +126,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_student'])) {
             'program_name'   => $program_name,
             'year_level'     => $year_level,
             'semester'       => $semester,
-            'school_year'    => $school_year, 
-            'status'         => $status,
-            'password_hash'  => $password_hash,
-            'student_id'     => $student_id
-        ]);
-    } else {
-        $stmt = $pdo->prepare("UPDATE student 
-            SET first_name = :first_name, 
-                middle_name = :middle_name, 
-                last_name = :last_name, 
-                institute_name = :institute_name, 
-                program_name = :program_name, 
-                year_level = :year_level,
-                semester = :semester,
-                school_year = :school_year, 
-                status = :status
-            WHERE student_id = :student_id");
-        $stmt->execute([
-            'first_name'     => $first_name,
-            'middle_name'    => $middle_name,
-            'last_name'      => $last_name,
-            'institute_name' => $institute_name,
-            'program_name'   => $program_name,
-            'year_level'     => $year_level,
-            'semester'       => $semester,
-            'school_year'    => $school_year, 
-            'status'         => $status,
-            'student_id'     => $student_id
-        ]);
-    }
+            'school_year'    => $school_year,
+            'status'         => $status
+        ];
 
-    $success_message = "Student information updated successfully!";
+        // Include password if provided
+        if (!empty($_POST['password'])) {
+            $request_data['password_hash'] = password_hash($_POST['password'], PASSWORD_DEFAULT);
+        }
+
+        $stmt = $pdo->prepare("INSERT INTO pending_requests 
+            (action_type, target_table, target_id, request_data, requested_by, status, created_at) 
+            VALUES 
+            ('update', 'student', :target_id, :request_data, :requested_by, 'pending', NOW())");
+        $stmt->execute([
+            'target_id'    => $student_id,
+            'request_data' => json_encode($request_data),
+            'requested_by' => $current_user_id
+        ]);
+
+        $success_message = "Student update request submitted! Waiting for admin approval.";
+    }
 }
 
 // Fetch student data
@@ -86,20 +154,42 @@ $stmt = $pdo->prepare("SELECT * FROM student WHERE student_id = :student_id");
 $stmt->execute(['student_id' => $student_id]);
 $student = $stmt->fetch(PDO::FETCH_ASSOC);
 
+// FIXED: Use proper redirect
 if (!$student) {
-    header("Location: admin_index.php?page=students");
+    header("Location: " . ($current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php') . "?page=students");
     exit;
+}
+
+// ✅ Check for pending requests for this student by current staff (STAFF ONLY)
+$pending_requests = [];
+$canEdit = true;
+
+if ($current_user_role === 'staff') {
+    $pending_stmt = $pdo->prepare("SELECT * FROM pending_requests 
+                                  WHERE target_table = 'student' 
+                                  AND target_id = ? 
+                                  AND requested_by = ?
+                                  AND status = 'pending'");
+    $pending_stmt->execute([$student_id, $current_user_id]);
+    $pending_requests = $pending_stmt->fetchAll();
+    
+    // Staff can only edit if they have no pending requests
+    $canEdit = empty($pending_requests);
+} else {
+    // Admin can always edit regardless of pending requests
+    $canEdit = true;
 }
 
 // ✅ Fetch institutes for dropdown
 $institutes = $pdo->query("SELECT institute_name, program_name FROM institute ORDER BY institute_name ASC")->fetchAll(PDO::FETCH_ASSOC);
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Edit Student - <?= htmlspecialchars($student['first_name'] . ' ' . $student['last_name']) ?></title>
+    <title><?= $current_user_role === 'admin' ? 'Edit' : 'Request Edit for' ?> Student - <?= htmlspecialchars($student['first_name'] . ' ' . $student['last_name']) ?></title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -130,6 +220,18 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
             background: linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%);
             color: #065f46;
             border-left: 4px solid #059669;
+        }
+
+        .alert.warning {
+            background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+            color: #92400e;
+            border-left: 4px solid #f59e0b;
+        }
+
+        .alert.info {
+            background: linear-gradient(135deg, #dbeafe 0%, #93c5fd 100%);
+            color: #1e40af;
+            border-left: 4px solid #3b82f6;
         }
 
         @keyframes slideDown {
@@ -202,6 +304,20 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
             font-weight: 600;
             color: #667eea;
             font-family: 'Courier New', monospace;
+        }
+
+        /* ✅ Pending Request Badge */
+        .pending-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            background: #fef3c7;
+            color: #92400e;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-left: 10px;
         }
 
         .back-btn {
@@ -438,6 +554,13 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
             transform: translateY(-1px);
         }
 
+        .submit-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+
         .cancel-btn {
             flex: 1;
             padding: 16px 32px;
@@ -481,6 +604,56 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
 
         .info-card p {
             color: #92400e;
+            font-size: 14px;
+            line-height: 1.6;
+            margin: 0;
+        }
+
+        /* Staff Notice */
+        .staff-notice {
+            background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+            border-left: 4px solid #f59e0b;
+            padding: 16px 20px;
+            border-radius: 10px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: start;
+            gap: 12px;
+        }
+        
+        .staff-notice i {
+            color: #d97706;
+            font-size: 20px;
+            margin-top: 2px;
+        }
+        
+        .staff-notice p {
+            color: #92400e;
+            font-size: 14px;
+            line-height: 1.6;
+            margin: 0;
+        }
+
+        /* Pending Warning */
+        .pending-warning {
+            background: linear-gradient(135deg, #fee2e2 0%, #fecaca 100%);
+            border-left: 4px solid #ef4444;
+            padding: 16px 20px;
+            border-radius: 10px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: start;
+            gap: 12px;
+        }
+        
+        .pending-warning i {
+            color: #dc2626;
+            font-size: 20px;
+            margin-top: 2px;
+        }
+        
+        .pending-warning p {
+            color: #991b1b;
             font-size: 14px;
             line-height: 1.6;
             margin: 0;
@@ -538,8 +711,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
 <body>
     <div class="container">
         <?php if (isset($success_message)): ?>
-            <div class="alert">
-                <i class="fas fa-check-circle"></i>
+            <div class="alert <?= $current_user_role === 'admin' ? '' : 'warning' ?>">
+                <i class="fas <?= $current_user_role === 'admin' ? 'fa-check-circle' : 'fa-clock' ?>"></i>
                 <?= htmlspecialchars($success_message) ?>
             </div>
         <?php endif; ?>
@@ -552,23 +725,60 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                     </div>
                     <div class="header-info">
                         <h1><?= htmlspecialchars($student['first_name'] . ' ' . $student['last_name']) ?></h1>
-                        <span class="student-id-badge">
-                            <i class="fas fa-id-card"></i>
-                            <?= htmlspecialchars($student['student_id']) ?>
-                        </span>
+                        <div>
+                            <span class="student-id-badge">
+                                <i class="fas fa-id-card"></i>
+                                <?= htmlspecialchars($student['student_id']) ?>
+                            </span>
+                            <!-- Only show pending badge for staff users with pending requests -->
+                            <?php if ($current_user_role === 'staff' && !$canEdit): ?>
+                                <span class="pending-badge">
+                                    <i class="fas fa-clock"></i> Pending Changes
+                                </span>
+                            <?php endif; ?>
+                        </div>
+                        <?php if ($current_user_role === 'staff'): ?>
+                            <span style="display: block; margin-top: 8px; color: #f59e0b; font-weight: 600;">
+                                <i class="fas fa-clock"></i> Changes require admin approval
+                            </span>
+                        <?php endif; ?>
                     </div>
                 </div>
-                <a href="admin_index.php?page=students" class="back-btn">
+                <!-- FIXED: Use proper routing -->
+                <a href="<?= $current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php' ?>?page=students" class="back-btn">
                     <i class="fas fa-arrow-left"></i>
                     Back to Students
                 </a>
             </div>
         </div>
 
-        <form class="form-card" method="POST">
+        <!-- FIXED: Form action with proper routing -->
+        <form class="form-card" method="POST" action="<?= $current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php' ?>?page=edit_student&id=<?= htmlspecialchars($student_id) ?>">
+            <?= csrf_field() ?>
+            <?php if ($current_user_role === 'staff'): ?>
+                <div class="staff-notice">
+                    <i class="fas fa-info-circle"></i>
+                    <p>As a staff member, your changes will be submitted for admin approval. The student record will not be updated until an admin approves your request.</p>
+                </div>
+            <?php endif; ?>
+
+            <!-- Only show pending warning for staff users who cannot edit -->
+            <?php if ($current_user_role === 'staff' && !$canEdit): ?>
+                <div class="pending-warning">
+                    <i class="fas fa-exclamation-triangle"></i>
+                    <p><strong>Request Pending:</strong> You have a pending edit request for this student. Please wait for admin approval before making additional changes. You can edit again once your current request is processed.</p>
+                </div>
+            <?php endif; ?>
+
             <div class="info-card">
                 <i class="fas fa-info-circle"></i>
-                <p>Update the student's personal information below. Fields marked with <span style="color: #ef4444;">*</span> are required. School year should be in format like '2024-2025' or '1995-1996'. Leave the password field empty if you don't want to change it.</p>
+                <p>
+                    <?php if ($current_user_role === 'admin'): ?>
+                        Update the student's personal information below. Fields marked with <span style="color: #ef4444;">*</span> are required. School year should be in format like '2024-2025' or '1995-1996'. Leave the password field empty if you don't want to change it.
+                    <?php else: ?>
+                        Request changes to the student's information. Fields marked with <span style="color: #ef4444;">*</span> are required. Your changes will be submitted for admin approval. Leave the password field empty if you don't want to change it.
+                    <?php endif; ?>
+                </p>
             </div>
 
             <!-- Personal Information Section -->
@@ -591,7 +801,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                             <i class="fas fa-building"></i>
                             Institute and Program <span class="required">*</span>
                         </label>
-                        <select name="institute_program" required>
+                        <!-- Only disable form for staff users with pending requests -->
+                        <select name="institute_program" required <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                             <option value="">-- Select Institute & Program --</option>
                             <?php
                             $currentInstitute = '';
@@ -624,7 +835,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                             <i class="fas fa-user"></i>
                             First Name <span class="required">*</span>
                         </label>
-                        <input type="text" name="first_name" value="<?= htmlspecialchars($student['first_name']) ?>" placeholder="Enter first name" required>
+                        <!-- Only disable form for staff users with pending requests -->
+                        <input type="text" name="first_name" value="<?= htmlspecialchars($student['first_name']) ?>" placeholder="Enter first name" required <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                     </div>
 
                     <div class="form-group">
@@ -632,7 +844,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                             <i class="fas fa-user"></i>
                             Middle Name
                         </label>
-                        <input type="text" name="middle_name" value="<?= htmlspecialchars($student['middle_name']) ?>" placeholder="Enter middle name">
+                        <!-- Only disable form for staff users with pending requests -->
+                        <input type="text" name="middle_name" value="<?= htmlspecialchars($student['middle_name']) ?>" placeholder="Enter middle name" <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                     </div>
 
                     <div class="form-group">
@@ -640,7 +853,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                             <i class="fas fa-user"></i>
                             Last Name <span class="required">*</span>
                         </label>
-                        <input type="text" name="last_name" value="<?= htmlspecialchars($student['last_name']) ?>" placeholder="Enter last name" required>
+                        <!-- Only disable form for staff users with pending requests -->
+                        <input type="text" name="last_name" value="<?= htmlspecialchars($student['last_name']) ?>" placeholder="Enter last name" required <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                     </div>
 
                     <div class="form-group">
@@ -648,7 +862,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                             <i class="fas fa-graduation-cap"></i>
                             Year Level <span class="required">*</span>
                         </label>
-                        <input type="number" name="year_level" value="<?= htmlspecialchars($student['year_level']) ?>" min="1" max="6" placeholder="1-6" required>
+                        <!-- Only disable form for staff users with pending requests -->
+                        <input type="number" name="year_level" value="<?= htmlspecialchars($student['year_level']) ?>" min="1" max="6" placeholder="1-6" required <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                     </div>
 
                     <div class="form-group">
@@ -656,7 +871,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                             <i class="fas fa-calendar-alt"></i>
                             Semester <span class="required">*</span>
                         </label>
-                        <select name="semester" required>
+                        <!-- Only disable form for staff users with pending requests -->
+                        <select name="semester" required <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                             <option value="1st" <?= $student['semester'] === '1st' ? 'selected' : '' ?>>1st Semester</option>
                             <option value="2nd" <?= $student['semester'] === '2nd' ? 'selected' : '' ?>>2nd Semester</option>
                         </select>
@@ -668,7 +884,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                             <i class="fas fa-calendar"></i>
                             School Year <span class="required">*</span>
                         </label>
-                        <input type="text" name="school_year" value="<?= htmlspecialchars($student['school_year'] ?? '') ?>" placeholder="e.g., 2024-2025 or 1995-1996" required>
+                        <!-- Only disable form for staff users with pending requests -->
+                        <input type="text" name="school_year" value="<?= htmlspecialchars($student['school_year'] ?? '') ?>" placeholder="e.g., 2024-2025 or 1995-1996" required <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                     </div>
                 </div>
             </div>
@@ -686,16 +903,18 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                     </label>
                     <div class="status-toggle">
                         <div class="status-option">
+                            <!-- Only disable form for staff users with pending requests -->
                             <input type="radio" id="status_active" name="status" value="active" 
-                                <?= $student['status'] === 'active' ? 'checked' : '' ?>>
+                                <?= $student['status'] === 'active' ? 'checked' : '' ?> <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                             <label for="status_active" class="status-label">
                                 <i class="fas fa-check-circle"></i>
                                 Active
                             </label>
                         </div>
                         <div class="status-option">
+                            <!-- Only disable form for staff users with pending requests -->
                             <input type="radio" id="status_inactive" name="status" value="inactive" 
-                                <?= $student['status'] === 'inactive' ? 'checked' : '' ?>>
+                                <?= $student['status'] === 'inactive' ? 'checked' : '' ?> <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                             <label for="status_inactive" class="status-label">
                                 <i class="fas fa-times-circle"></i>
                                 Inactive
@@ -717,7 +936,8 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                         New Password
                     </label>
                     <div class="password-wrapper">
-                        <input type="password" id="password" name="password" placeholder="Leave empty to keep current password">
+                        <!-- Only disable form for staff users with pending requests -->
+                        <input type="password" id="password" name="password" placeholder="Leave empty to keep current password" <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                         <button type="button" class="password-toggle" onclick="togglePassword()">
                             <i class="fas fa-eye" id="toggleIcon"></i>
                         </button>
@@ -728,13 +948,18 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
 
             <!-- Action Buttons -->
             <div class="button-group">
-                <a href="admin_index.php?page=students" class="cancel-btn">
+                <!-- FIXED: Use proper routing -->
+                <a href="<?= $current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php' ?>?page=students" class="cancel-btn">
                     <i class="fas fa-times"></i>
                     Cancel
                 </a>
-                <button type="submit" name="update_student" class="submit-btn">
-                    <i class="fas fa-save"></i>
-                    Save Changes
+                <!-- Only disable submit button for staff users with pending requests -->
+                <button type="submit" name="update_student" class="submit-btn" 
+                        <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>
+                        <?= ($current_user_role === 'staff' && !$canEdit) ? 'onclick="return false;"' : '' ?>>
+                    <i class="fas <?= $current_user_role === 'admin' ? 'fa-save' : 'fa-paper-plane' ?>"></i>
+                    <?= $current_user_role === 'admin' ? 'Save Changes' : 
+                         (($current_user_role === 'staff' && !$canEdit) ? 'Request Pending...' : 'Submit for Approval') ?>
                 </button>
             </div>
         </form>

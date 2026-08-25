@@ -1,41 +1,52 @@
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
+
+require_admin();
 
 // Handle Add User form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_user'])) {
+    verify_csrf();
     $username     = $_POST['username'];
     $email        = $_POST['email'];
     $password     = password_hash($_POST['password'], PASSWORD_DEFAULT);
     $role         = $_POST['role'];
 
-    try {
-        $stmt = $pdo->prepare("INSERT INTO user (username, email, password_hash, role) 
-                               VALUES (:username, :email, :password_hash, :role)");
-        $stmt->execute([
-            'username'      => $username,
-            'email'         => $email,
-            'password_hash' => $password,
-            'role'          => $role
-        ]);
-        echo "<div class='alert success'><i class='fas fa-check-circle'></i> User account created successfully!</div>";
-    } catch (PDOException $e) {
-        if ($e->getCode() == 23000) {
-            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Username or email already exists!</div>";
-        } else {
-            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error creating user account!</div>";
+    $allowed_roles = ['admin', 'staff'];
+    if (!in_array($_POST['role'], $allowed_roles, true)) {
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Invalid role selected!</div>";
+    } else {
+        try {
+            $stmt = $pdo->prepare("INSERT INTO user (username, email, password_hash, role)
+                                   VALUES (:username, :email, :password_hash, :role)");
+            $stmt->execute([
+                'username'      => $username,
+                'email'         => $email,
+                'password_hash' => $password,
+                'role'          => $role
+            ]);
+            echo "<div class='alert success'><i class='fas fa-check-circle'></i> User account created successfully!</div>";
+        } catch (PDOException $e) {
+            error_log("Create user error: " . $e->getMessage());
+            if ($e->getCode() == 23000) {
+                echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Username or email already exists!</div>";
+            } else {
+                echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
+            }
         }
     }
 }
 
 // Handle Delete
 if (isset($_GET['delete'])) {
+    verify_csrf();
     $id = $_GET['delete'];
     try {
         $stmt = $pdo->prepare("DELETE FROM user WHERE user_id = :id");
         $stmt->execute(['id' => $id]);
         echo "<div class='alert success'><i class='fas fa-trash'></i> User account deleted successfully!</div>";
     } catch (PDOException $e) {
-        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Error deleting user account!</div>";
+        error_log("Delete user error: " . $e->getMessage());
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
     }
 }
 
@@ -49,6 +60,7 @@ $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $total_users = count($users);
 $admin_count = 0;
 $moderator_count = 0;
+$staff_count = 0;
 $user_count = 0;
 
 foreach ($users as $user) {
@@ -58,6 +70,9 @@ foreach ($users as $user) {
             break;
         case 'moderator':
             $moderator_count++;
+            break;
+        case 'staff':
+            $staff_count++;
             break;
         case 'user':
             $user_count++;
@@ -207,8 +222,11 @@ foreach ($users as $user) {
         .stat-icon.moderator {
             background: #7c3aed;
         }
-        .stat-icon.user {
+        .stat-icon.staff {
             background: #059669;
+        }
+        .stat-icon.user {
+            background: #3b82f6;
         }
 
         .stat-content h3 {
@@ -453,8 +471,11 @@ foreach ($users as $user) {
         .user-card.moderator::before {
             background: #7c3aed;
         }
-        .user-card.user::before {
+        .user-card.staff::before {
             background: #059669;
+        }
+        .user-card.user::before {
+            background: #3b82f6;
         }
 
         .user-card:hover {
@@ -515,9 +536,13 @@ foreach ($users as $user) {
             background: linear-gradient(135deg, #f3e8ff 0%, #e9d5ff 100%);
             color: #7c3aed;
         }
-        .role-user {
+        .role-staff {
             background: linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%);
             color: #065f46;
+        }
+        .role-user {
+            background: linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%);
+            color: #1e40af;
         }
 
         .user-actions {
@@ -639,12 +664,12 @@ foreach ($users as $user) {
                 </div>
             </div>
             <div class="stat-card">
-                <div class="stat-icon moderator">
-                    <i class="fas fa-user-shield"></i>
+                <div class="stat-icon staff">
+                    <i class="fas fa-user-tie"></i>
                 </div>
                 <div class="stat-content">
-                    <h3><?= $moderator_count ?></h3>
-                    <p>Moderators</p>
+                    <h3><?= $staff_count ?></h3>
+                    <p>Staff Members</p>
                 </div>
             </div>
             <div class="stat-card">
@@ -652,14 +677,15 @@ foreach ($users as $user) {
                     <i class="fas fa-user"></i>
                 </div>
                 <div class="stat-content">
-                    <h3><?= $user_count ?></h3>
-                    <p>Regular Users</p>
+                    <h3><?= $user_count + $moderator_count ?></h3>
+                    <p>Other Users</p>
                 </div>
             </div>
         </div>
 
         <!-- Add User Form -->
         <form class="form-card" method="POST">
+            <?= csrf_field() ?>
             <h2><i class="fas fa-user-plus"></i> Create New User Account</h2>
             
             <div class="form-grid">
@@ -684,8 +710,10 @@ foreach ($users as $user) {
                 <div class="form-group">
                     <label><i class="fas fa-user-tag"></i> Role</label>
                     <select name="role" required>
-                        <option value="user">Staff</option>
-                        <option value="admin">Admim</option>
+                        <option value="staff">Staff</option>
+                        <option value="admin">Admin</option>
+                        <option value="moderator">Moderator</option>
+                        <option value="user">User</option>
                     </select>
                 </div>
             </div>
@@ -728,7 +756,8 @@ foreach ($users as $user) {
                                     <span class="user-role role-<?= $user['role'] ?>">
                                         <i class="fas fa-<?= 
                                             $user['role'] === 'admin' ? 'crown' : 
-                                            ($user['role'] === 'moderator' ? 'user-shield' : 'user') 
+                                            ($user['role'] === 'moderator' ? 'user-shield' : 
+                                            ($user['role'] === 'staff' ? 'user-tie' : 'user')) 
                                         ?>"></i>
                                         <?= ucfirst($user['role']) ?>
                                     </span>
@@ -738,7 +767,7 @@ foreach ($users as $user) {
                                 <a href="edit_user.php?id=<?= urlencode($user['user_id']) ?>" class="action-btn edit">
                                     <i class="fas fa-edit"></i> Edit
                                 </a>
-                                <a href="?page=users&delete=<?= urlencode($user['user_id']) ?>" 
+                                <a href="?page=users&delete=<?= urlencode($user['user_id']) ?>&csrf_token=<?= csrf_token() ?>" 
                                    onclick="return confirm('Are you sure you want to delete this user account? This action cannot be undone.')" 
                                    class="action-btn delete">
                                     <i class="fas fa-trash"></i> Delete

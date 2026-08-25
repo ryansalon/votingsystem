@@ -1,13 +1,16 @@
 <?php
 // --- Student Login ---
-session_start();
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
 
 $error = "";
+$student_school_year = '';
+$student_semester = '';
+$current_time = '';
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $student_id = trim($_POST["student_id"]);
-    $password   = trim($_POST["password"]);
+    verify_csrf();
+    $student_id = trim($_POST["student_id"] ?? '');
+    $password   = trim($_POST["password"] ?? '');
 
     if ($student_id && $password) {
         $sql  = "SELECT * FROM student WHERE student_id = ?";
@@ -16,10 +19,54 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         $student = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($student && password_verify($password, $student["password_hash"])) {
-            $_SESSION["student_id"] = $student["student_id"];
-            // Redirect to student dashboard after login
-            header("Location: student_dashboard.php");
-            exit;
+            // ✅ Check if student is active
+            if ($student['status'] !== 'active') {
+                $error = "Your account is not active. Please contact administrator.";
+            } else {
+                // ✅ Get student's school year
+                $student_school_year = $student['school_year'];
+                $student_semester = $student['semester'] ?? '';
+                $current_time = date('Y-m-d H:i:s');
+                
+                // ✅ Check if there's an active election for the student's school year AND semester
+                // USING TIME-BASED CHECKING ONLY (not database status)
+                $check_election_sql = "
+                    SELECT e.* 
+                    FROM election e 
+                    WHERE e.school_year = ? 
+                    AND e.semester = ?
+                    AND e.start_at <= ? 
+                    AND e.end_at >= ?
+                    LIMIT 1
+                ";
+                
+                $check_stmt = $pdo->prepare($check_election_sql);
+                $check_stmt->execute([$student_school_year, $student_semester, $current_time, $current_time]);
+                $active_election = $check_stmt->fetch(PDO::FETCH_ASSOC);
+                
+                // Set session details (allow login even if election isn't aligned)
+                $_SESSION["student_id"] = $student["student_id"];
+                $_SESSION["student_name"] = $student["first_name"] . " " . $student["last_name"];
+                $_SESSION["student_school_year"] = $student_school_year;
+                $_SESSION["student_semester"] = $student_semester;
+                $_SESSION["student_institute"] = $student["institute_name"];
+                $_SESSION["student_program"] = $student["program_name"];
+                
+                if ($active_election) {
+                    $_SESSION["election_id"] = $active_election["election_id"];
+                    $_SESSION["election_name"] = $active_election["name"];
+                    $_SESSION["election_semester"] = $active_election["semester"];
+                    unset($_SESSION["alignment_notice"]);
+                } else {
+                    unset($_SESSION["election_id"], $_SESSION["election_name"], $_SESSION["election_semester"]);
+                    $_SESSION["alignment_notice"] = "Your school year ({$student_school_year}) and semester ({$student_semester}) are not aligned with an active election. Update them in your dashboard.";
+                }
+                
+                // Redirect to student dashboard
+                login_session_regenerate();
+                header("Location: student_dashboard.php");
+                exit;
+            }
         } else {
             $error = "Invalid Student ID or Password.";
         }
@@ -128,6 +175,12 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         .error-message {
             background: rgba(220, 38, 38, 0.15);
             border: 1px solid rgba(220, 38, 38, 0.3);
+            backdrop-filter: blur(10px);
+        }
+
+        .info-message {
+            background: rgba(59, 130, 246, 0.15);
+            border: 1px solid rgba(59, 130, 246, 0.3);
             backdrop-filter: blur(10px);
         }
 
@@ -247,13 +300,16 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 <div class="error-message p-3 mb-4 text-red-300 rounded-lg text-sm font-medium slide-in">
                     <div class="flex items-center">
                         <i data-lucide="alert-circle" class="w-5 h-5 mr-2 flex-shrink-0"></i>
-                        <?= htmlspecialchars($error) ?>
+                        <div>
+                            <?= htmlspecialchars($error) ?>
+                        </div>
                     </div>
                 </div>
             <?php endif; ?>
 
             <!-- Login Form -->
             <form method="POST" class="space-y-4">
+                <?= csrf_field() ?>
                 <div>
                     <label for="student_id" class="block text-sm font-medium text-gray-300 mb-2">Student ID</label>
                     <div class="relative">
@@ -305,6 +361,33 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                     </a>
                 </div>
             </div>
+
+            <!-- Active Elections Info -->
+            <?php
+            // Show current active elections for information (using time-based check)
+            $active_elections_info_sql = "
+                SELECT DISTINCT school_year, semester, name
+                FROM election 
+                WHERE start_at <= NOW() 
+                AND end_at >= NOW()
+                ORDER BY school_year, semester
+            ";
+            $active_elections_info = $pdo->query($active_elections_info_sql)->fetchAll(PDO::FETCH_ASSOC);
+            
+            if (!empty($active_elections_info)): 
+            ?>
+                <div class="info-message p-3 mt-4 text-blue-300 rounded-lg text-sm">
+                    <div class="flex items-center">
+                        <i data-lucide="info" class="w-5 h-5 mr-2 flex-shrink-0"></i>
+                        <div>
+                            <strong>Currently Active Elections (Time-Based):</strong><br>
+                            <?php foreach ($active_elections_info as $election): ?>
+                                • <?= htmlspecialchars($election['name']) ?> (<?= htmlspecialchars($election['school_year']) ?> <?= htmlspecialchars($election['semester']) ?>)<br>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+                </div>
+            <?php endif; ?>
         </div>
     </div>
 

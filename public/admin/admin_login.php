@@ -1,12 +1,12 @@
 <?php
-session_start();
-require_once __DIR__ . '/../../config/connect.php';
+require_once __DIR__ . '/../../config/bootstrap.php';
 
 $error = "";
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    $username = trim($_POST["username"]);
-    $password = trim($_POST["password"]);
+    verify_csrf();
+    $username = trim($_POST["username"] ?? '');
+    $password = trim($_POST["password"] ?? '');
 
     if ($username && $password) {
         $sql = "SELECT * FROM user WHERE username = ?";
@@ -20,16 +20,17 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     $_SESSION["admin_id"] = $user["user_id"];
                     $_SESSION["admin_username"] = $user["username"];
                     $_SESSION["role"] = $user["role"];
+                    login_session_regenerate();
                     header("Location: admin_index.php"); // Fixed this too
                     exit;
                 } else {
-                    $error = "Access denied. You are not an admin.";
+                    $error = "Invalid username or password.";
                 }
             } else {
-                $error = "Invalid password.";
+                $error = "Invalid username or password.";
             }
         } else {
-            $error = "No account found with that username.";
+            $error = "Invalid username or password.";
         }
     } else {
         $error = "Please fill in all fields.";
@@ -200,6 +201,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
             <!-- Login Form -->
             <form method="POST" class="space-y-4">
+                <?= csrf_field() ?>
                 <div>
                     <label for="username" class="block text-sm font-medium text-gray-200 mb-1">Username</label>
                     <div class="relative">

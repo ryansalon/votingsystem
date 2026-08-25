@@ -1,6 +1,6 @@
 
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
 
 $errors = [];
 $success = '';
@@ -9,20 +9,21 @@ $success = '';
 $institutes = $pdo->query("SELECT institute_name, program_name FROM institute ORDER BY institute_name ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $student_id  = trim($_POST['student_id'] ?? '');
-    $first       = trim($_POST['first_name'] ?? '');
-    $middle      = trim($_POST['middle_name'] ?? '');
-    $last        = trim($_POST['last_name'] ?? '');
+    verify_csrf();
+    $student_id  = mb_substr(trim($_POST['student_id'] ?? ''), 0, 10);
+    $first       = mb_substr(trim($_POST['first_name'] ?? ''), 0, 50);
+    $middle      = mb_substr(trim($_POST['middle_name'] ?? ''), 0, 50);
+    $last        = mb_substr(trim($_POST['last_name'] ?? ''), 0, 50);
     $year_level  = trim($_POST['year_level'] ?? '');
-    $school_year = trim($_POST['school_year'] ?? '');
-    $semester    = trim($_POST['semester'] ?? '');
+    $school_year = mb_substr(trim($_POST['school_year'] ?? ''), 0, 100);
+    $semester    = mb_substr(trim($_POST['semester'] ?? ''), 0, 100);
     $password    = $_POST['password'] ?? '';
     $confirm     = $_POST['confirm_password'] ?? '';
 
     // ✅ Extract institute_name and program_name from combined dropdown
     $combo = explode('|', $_POST['institute_program'] ?? '');
-    $institute_name = $combo[0] ?? '';
-    $program_name   = $combo[1] ?? '';
+    $institute_name = isset($combo[0]) ? mb_substr(trim($combo[0]), 0, 100) : '';
+    $program_name   = isset($combo[1]) ? mb_substr(trim($combo[1]), 0, 100) : '';
 
     // Validation
     if (!$student_id || !$first || !$last || !$institute_name || !$program_name || !$year_level || !$school_year || !$semester || !$password) {
@@ -77,7 +78,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ]);
 
                 $success = "Registration successful! <a href='login_student.php' class='text-green-400 underline'>Login here</a>.";
-            } catch (PDOException $e) {
+            } catch (PDOException $ex) {
+                error_log('Student signup failed: ' . $ex->getMessage());
                 $errors[] = "Registration failed. Please try again.";
             }
         }
@@ -267,6 +269,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             <!-- Registration Form -->
             <form method="POST" class="space-y-4">
+                <?= csrf_field() ?>
                 <div class="form-grid">
                     <!-- Student ID -->
                     <div>

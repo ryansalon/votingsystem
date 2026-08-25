@@ -1,37 +1,49 @@
 
 <?php
-session_start();
-require_once __DIR__ . '/../config/connect.php';
-
-// Set timezone to match election.php
-date_default_timezone_set('Asia/Manila'); // Change to your timezone
-
-// Check if student is logged in
-if (!isset($_SESSION['student_id'])) {
-    header('Location: login_student.php');
-    exit;
-}
+require_once __DIR__ . '/../config/bootstrap.php';
+require_student();
 
 $student_id = $_SESSION['student_id'];
 
 // Fetch student info
-$stmt = $pdo->prepare("SELECT first_name, middle_name, last_name, year_level FROM student WHERE student_id = ?");
+$stmt = $pdo->prepare("SELECT first_name, middle_name, last_name, year_level, school_year, semester, institute_name FROM student WHERE student_id = ?");
 $stmt->execute([$student_id]);
 $student = $stmt->fetch(PDO::FETCH_ASSOC);
 $student_name = $student['first_name'] . ' ' . ($student['middle_name'] ? $student['middle_name'] . ' ' : '') . $student['last_name'];
+$student_school_year = $student['school_year'] ?? '';
+$student_semester = $student['semester'] ?? '';
+$student_institute = $student['institute_name'] ?? '';
+$error_message = null;
+$allowed_election_ids = [];
 
 // Get election_id from URL
 $election_id = isset($_GET['election_id']) ? intval($_GET['election_id']) : 0;
 
-// Get ALL elections (active, upcoming, and past) for the dropdown
+// Get ALL elections (active, upcoming, and past) for the dropdown - restricted to the student's school year & semester
 try {
-    $all_elections = $pdo->query("
+    $election_stmt = $pdo->prepare("
         SELECT * FROM election 
+        WHERE school_year = :school_year
+        AND semester = :semester
         ORDER BY start_at ASC
-    ")->fetchAll();
+    ");
+    $election_stmt->execute([
+        'school_year' => $student_school_year,
+        'semester' => $student_semester
+    ]);
+    $all_elections = $election_stmt->fetchAll();
+    $allowed_election_ids = array_column($all_elections, 'election_id');
     
 } catch (PDOException $e) {
-    die("Database error: " . $e->getMessage());
+    error_log('student_ballot.php: ' . $e->getMessage());
+    die("Database error. Please try again later.");
+}
+
+// Guard against selecting an election outside the student's semester/year
+$error_message = $error_message ?? null;
+if ($election_id > 0 && (empty($allowed_election_ids) || !in_array($election_id, $allowed_election_ids, true))) {
+    $error_message = "You cannot access this election because it is not for your school year/semester ({$student_school_year} {$student_semester}).";
+    $election_id = 0;
 }
 
 // If no election_id provided but there are elections, redirect to the first one
@@ -54,55 +66,159 @@ if ($election_id > 0) {
 }
 
 // Process form submission - ONLY for active elections
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ballot']) && !$has_voted) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ballot'])) {
+    verify_csrf();
     try {
-        // Check if election is active (current time between start and end)
-        $stmt = $pdo->prepare("SELECT start_at, end_at FROM election WHERE election_id = ?");
-        $stmt->execute([$election_id]);
-        $election = $stmt->fetch(PDO::FETCH_ASSOC);
-        
-        $now = date('Y-m-d H:i:s');
-        if ($now < $election['start_at'] || $now > $election['end_at']) {
-            $error_message = "This election is not currently active. Voting is only allowed during the election period.";
+        if (empty($allowed_election_ids) || !in_array($election_id, $allowed_election_ids, true)) {
+            $error_message = "You cannot submit a ballot for an election outside your school year/semester.";
         } else {
+            // Start transaction
             $pdo->beginTransaction();
-            
-            // Generate signature hash
-            $signature_hash = hash('sha256', $student_id . time());
-            
-            // Insert ballot record
-            $stmt = $pdo->prepare("
-                INSERT INTO ballot (election_id, student_id, submitted_at, signature_hash) 
-                VALUES (?, ?, NOW(), ?)
-            ");
-            $stmt->execute([$election_id, $student_id, $signature_hash]);
-            $ballot_id = $pdo->lastInsertId();
-            
-            // Insert vote records
-            $stmt = $pdo->prepare("
-                INSERT INTO vote (ballot_id, position_id, candidate_id, cast_at) 
-                VALUES (?, ?, ?, NOW())
-            ");
-            
-            foreach ($_POST['vote'] as $position_id => $candidate_id) {
-                if (!empty($candidate_id)) {
-                    $stmt->execute([$ballot_id, $position_id, $candidate_id]);
+
+            // Lock the student record to prevent race conditions
+            $lock_stmt = $pdo->prepare("SELECT student_id FROM student WHERE student_id = ? FOR UPDATE");
+            $lock_stmt->execute([$student_id]);
+
+            // Check AGAIN if student has voted inside the transaction
+            $check_stmt = $pdo->prepare("SELECT COUNT(*) FROM ballot WHERE election_id = ? AND student_id = ?");
+            $check_stmt->execute([$election_id, $student_id]);
+            if ($check_stmt->fetchColumn() > 0) {
+                $pdo->rollBack();
+                $error_message = "You have already voted in this election.";
+                $has_voted = true; // Update local state
+            } else {
+                // Check if election is active (current time between start and end)
+                $stmt = $pdo->prepare("SELECT name, start_at, end_at FROM election WHERE election_id = ?");
+                $stmt->execute([$election_id]);
+                $election = $stmt->fetch(PDO::FETCH_ASSOC);
+                
+                $now = date('Y-m-d H:i:s');
+                if ($now < $election['start_at'] || $now > $election['end_at']) {
+                    $pdo->rollBack();
+                    $error_message = "This election is not currently active. Voting is only allowed during the election period.";
+                } else {
+                    
+                    // Generate signature hash
+                    $signature_hash = hash('sha256', $student_id . time());
+                    
+                    // Insert ballot record
+                    $stmt = $pdo->prepare("
+                        INSERT INTO ballot (election_id, student_id, submitted_at, signature_hash) 
+                        VALUES (?, ?, NOW(), ?)
+                    ");
+                    $stmt->execute([$election_id, $student_id, $signature_hash]);
+                    $ballot_id = $pdo->lastInsertId();
+                    
+                    // Insert vote records
+                    $stmt = $pdo->prepare("
+                        INSERT INTO vote (ballot_id, position_id, candidate_id, cast_at) 
+                        VALUES (?, ?, ?, NOW())
+                    ");
+                    
+                    // SECURITY: validate every vote server-side. A candidate is only
+                    // acceptable if it is approved AND belongs to the posted position
+                    // AND belongs to this election.
+                    $validate_stmt = $pdo->prepare("
+                        SELECT COUNT(*) FROM candidate
+                        WHERE candidate_id = ? AND position_id = ? AND election_id = ? AND approved = 1
+                    ");
+                    $seen_positions = [];
+                    $votes_cast = 0;
+                    $ballot_error = false;
+                    foreach ($_POST['vote'] as $position_id => $candidate_id) {
+                        $position_id  = (int)$position_id;
+                        $candidate_id = (int)$candidate_id;
+                        if ($candidate_id <= 0) {
+                            continue;
+                        }
+                        $validate_stmt->execute([$candidate_id, $position_id, $election_id]);
+                        if ((int)$validate_stmt->fetchColumn() === 0) {
+                            $pdo->rollBack();
+                            $ballot_error = true;
+                            $error_message = "Invalid vote detected. Your ballot was not submitted. Please try again.";
+                            break;
+                        }
+                        // Enforce one vote per position
+                        if (!isset($seen_positions[$position_id])) {
+                            $seen_positions[$position_id] = true;
+                            $stmt->execute([$ballot_id, $position_id, $candidate_id]);
+                            $votes_cast++;
+                        }
+                    }
+                    if ($votes_cast === 0 && !$ballot_error) {
+                        $pdo->rollBack();
+                        $ballot_error = true;
+                        $error_message = "No valid votes were submitted. Please select at least one candidate.";
+                    }
+
+                    if (!$ballot_error) {
+                    $pdo->commit();
+
+                    // Build a receipt of selections to show after redirect
+                    $selected_candidate_ids = array_values(array_filter($_POST['vote'], function ($val) {
+                        return !empty($val);
+                    }));
+
+                    if (!empty($selected_candidate_ids)) {
+                        $placeholders = implode(',', array_fill(0, count($selected_candidate_ids), '?'));
+                        $receipt_stmt = $pdo->prepare("
+                            SELECT 
+                                c.candidate_id,
+                                p.position_name,
+                                CONCAT(s.first_name, ' ', IFNULL(s.middle_name, ''), ' ', s.last_name) AS candidate_name,
+                                pa.party_name
+                            FROM candidate c
+                            JOIN positions p ON c.position_id = p.position_id
+                            JOIN student s ON c.student_id = s.student_id
+                            LEFT JOIN party pa ON c.party_id = pa.party_id
+                            WHERE c.candidate_id IN ($placeholders)
+                            ORDER BY p.position_name, s.last_name
+                        ");
+                        $receipt_stmt->execute($selected_candidate_ids);
+                        $selections = $receipt_stmt->fetchAll(PDO::FETCH_ASSOC);
+                        $positionPriority = function($name) {
+                            $n = strtolower(trim($name));
+                            if (strpos($n, 'president') === 0) return 1;
+                            if (strpos($n, 'vice president') === 0) return 2;
+                            if (strpos($n, 'senator') === 0) return 3;
+                            if (strpos($n, 'governor') === 0) return 4;
+                            if (strpos($n, 'vice governor') === 0) return 5;
+                            return 99;
+                        };
+                        usort($selections, function ($a, $b) use ($positionPriority) {
+                            $pa = $positionPriority($a['position_name']);
+                            $pb = $positionPriority($b['position_name']);
+                            if ($pa !== $pb) {
+                                return $pa <=> $pb;
+                            }
+                            return strcasecmp($a['candidate_name'], $b['candidate_name']);
+                        });
+                    } else {
+                        $selections = [];
+                    }
+
+                    $_SESSION['ballot_receipt'] = [
+                        'election_id' => $election_id,
+                        'election_name' => $election['name'] ?? '',
+                        'submitted_at' => date('Y-m-d H:i:s'),
+                        'selections' => $selections
+                    ];
+                    
+                    // Redirect to success page
+                    header('Location: student_ballot.php?success=1&election_id=' . $election_id);
+                    exit;
+                    }
                 }
             }
-            
-            $pdo->commit();
-            
-            // Redirect to success page
-            header('Location: student_ballot.php?success=1&election_id=' . $election_id);
-            exit;
         }
-        
+
     } catch (Exception $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         $error_message = "An error occurred while submitting your ballot. Please try again.";
     }
 }
-
 // Fetch election details
 $election = null;
 $election_status = ''; // 'upcoming', 'active', 'completed'
@@ -134,10 +250,28 @@ if ($election_id > 0) {
         SELECT DISTINCT p.position_id, p.position_name 
         FROM positions p
         JOIN candidate c ON p.position_id = c.position_id
-        WHERE c.election_id = ? AND c.approved = 1
-        ORDER BY p.position_name
+        JOIN student s ON c.student_id = s.student_id
+        WHERE c.election_id = :election_id 
+          AND c.approved = 1
+          AND (
+                LOWER(p.position_name) IN ('president', 'vice president')
+             OR (LOWER(p.position_name) IN ('senator', 'governor', 'vice governor') AND s.institute_name = :institute_name)
+          )
+        ORDER BY 
+            CASE 
+                WHEN LOWER(p.position_name) = 'president' THEN 1
+                WHEN LOWER(p.position_name) = 'vice president' THEN 2
+                WHEN LOWER(p.position_name) = 'senator' THEN 3
+                WHEN LOWER(p.position_name) = 'governor' THEN 4
+                WHEN LOWER(p.position_name) = 'vice governor' THEN 5
+                ELSE 99
+            END,
+            p.position_name
     ");
-    $stmt->execute([$election_id]);
+    $stmt->execute([
+        'election_id' => $election_id,
+        'institute_name' => $student_institute
+    ]);
     $positions = $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
@@ -151,14 +285,26 @@ if ($election_id > 0) {
                 CONCAT(s.first_name, ' ', IFNULL(s.middle_name, ''), ' ', s.last_name) AS full_name,
                 c.platform_text,
                 p.party_name,
-                c.photo_url
+                c.photo_url,
+                s.institute_name
             FROM candidate c
             JOIN student s ON c.student_id = s.student_id
             LEFT JOIN party p ON c.party_id = p.party_id
-            WHERE c.position_id = ? AND c.election_id = ? AND c.approved = 1
+            JOIN positions pos ON c.position_id = pos.position_id
+            WHERE c.position_id = :position_id 
+              AND c.election_id = :election_id 
+              AND c.approved = 1
+              AND (
+                    LOWER(pos.position_name) IN ('president', 'vice president')
+                 OR (LOWER(pos.position_name) IN ('senator', 'governor', 'vice governor') AND s.institute_name = :institute_name)
+              )
             ORDER BY s.last_name, s.first_name
         ");
-        $stmt->execute([$position['position_id'], $election_id]);
+        $stmt->execute([
+            'position_id' => $position['position_id'],
+            'election_id' => $election_id,
+            'institute_name' => $student_institute
+        ]);
         $candidates_by_position[$position['position_id']] = $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 }
@@ -174,44 +320,47 @@ if ($election_id > 0) {
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <style>
     :root {
-        --primary: #667eea;
-        --secondary: #764ba2;
-        --success: #10b981;
+        --primary: #2563eb;
+        --secondary: #0ea5e9;
+        --success: #16a34a;
         --warning: #f59e0b;
-        --info: #3b82f6;
+        --info: #0ea5e9;
         --light: #f8fafc;
-        --dark: #1e293b;
+        --dark: #0f172a;
+        --sidebar-width: 280px;
     }
     
     body { 
         font-family: 'Inter', sans-serif; 
-        background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%); 
+        background: #f8fafc; 
         min-height: 100vh;
+        color: #0f172a;
     }
     
     .sidebar { 
-        width: 250px;
-        background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%); 
+        width: var(--sidebar-width);
+        background: linear-gradient(180deg, #111827 0%, #0b1224 100%); 
         color: #fff; 
         height: 100vh; 
         position: fixed; 
         top: 0; 
         left: 0; 
-        padding: 20px 0; 
+        padding: 22px 0; 
         overflow-y: auto;
         z-index: 1000;
+        box-shadow: 4px 0 18px rgba(0, 0, 0, 0.35);
     }
     
     .sidebar .logo { 
         text-align: center; 
-        margin-bottom: 30px; 
-        padding: 0 15px;
+        margin-bottom: 26px; 
+        padding: 0 18px;
     }
     
     .sidebar .logo-icon { 
-        font-size: 32px; 
-        margin-bottom: 8px; 
-        color: var(--primary);
+        font-size: 34px; 
+        margin-bottom: 10px; 
+        color: #3b82f6;
     }
     
     .sidebar .logo-text h2 { 
@@ -240,73 +389,114 @@ if ($election_id > 0) {
     .sidebar-menu a { 
         display: flex; 
         align-items: center; 
-        padding: 12px 15px; 
-        color: white; 
+        gap: 14px;
+        padding: 14px 16px; 
+        color: #cbd5e1; 
         text-decoration: none; 
-        border-radius: 8px; 
-        transition: 0.3s;
-        font-size: 14px;
-        white-space: nowrap;
+        border-radius: 10px; 
+        transition: all 0.25s ease;
+        font-size: 15px;
+        font-weight: 600;
+        position: relative;
         overflow: hidden;
-        text-overflow: ellipsis;
+    }
+    
+    .sidebar-menu a::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 4px;
+        height: 100%;
+        background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+        transform: translateX(-100%);
+        transition: transform 0.25s ease;
     }
     
     .sidebar-menu a:hover { 
-        background: rgba(255,255,255,0.15); 
+        background: rgba(59, 130, 246, 0.12); 
+        color: #fff;
+        transform: translateX(4px);
+    }
+    
+    .sidebar-menu a:hover::before {
+        transform: translateX(0);
     }
     
     .sidebar-menu a.active { 
-        background: rgba(102, 126, 234, 0.3); 
-        border-left: 4px solid var(--primary);
+        background: linear-gradient(135deg, rgba(59, 130, 246, 0.18) 0%, rgba(37, 99, 235, 0.18) 100%);
+        color: #fff;
+        border-left: 4px solid #3b82f6;
     }
     
     .sidebar-menu a i { 
-        margin-right: 10px; 
-        width: 18px;
+        width: 20px;
         text-align: center;
-        font-size: 14px;
+        font-size: 16px;
     }
     
     .content { 
-        margin-left: 250px;
-        padding: 20px;
+        margin-left: var(--sidebar-width);
+        padding: 28px 32px;
         min-height: 100vh;
-        width: calc(100% - 250px);
+        width: calc(100% - var(--sidebar-width));
+        background: #f8fafc;
     }
     
     .header { 
-        margin-left: 250px;
-        height: 60px;
+        margin-left: var(--sidebar-width);
+        height: 70px;
         display: flex; 
         align-items: center; 
         justify-content: space-between; 
-        padding: 0 20px; 
-        background: rgba(255,255,255,0.95);
-        backdrop-filter: blur(10px);
-        border-bottom: 1px solid #e2e8f0;
+        padding: 0 28px; 
+        background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         position: sticky;
         top: 0;
         z-index: 999;
-        width: calc(100% - 250px);
+        width: calc(100% - var(--sidebar-width));
+        color: white;
+        box-shadow: 0 2px 12px rgba(0,0,0,0.35);
     }
     
-    .header-title { 
-        font-size: 18px; 
-        font-weight: 700; 
-        color: var(--dark);
+    .header-left {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 14px;
+    }
+
+    .header-title { 
+        font-size: 20px; 
+        font-weight: 700; 
+        color: white;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    .header-logos {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .header-logo {
+        height: 38px;
+        width: auto;
+        object-fit: contain;
+        filter: drop-shadow(0 2px 6px rgba(0,0,0,0.3));
     }
     
     .header-info { 
-        background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
-        padding: 6px 12px;
-        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.08);
+        padding: 9px 16px;
+        border-radius: 999px;
         color: white; 
         font-weight: 600;
-        font-size: 12px;
+        font-size: 13px;
         white-space: nowrap;
+        border: 1px solid rgba(255, 255, 255, 0.18);
     }
     
     .ballot-container {
@@ -554,12 +744,12 @@ if ($election_id > 0) {
     
     @media (max-width: 1024px) {
         .sidebar {
-            width: 220px;
+            width: 240px;
         }
         
         .content, .header {
-            margin-left: 220px;
-            width: calc(100% - 220px);
+            margin-left: 240px;
+            width: calc(100% - 240px);
         }
     }
     
@@ -617,16 +807,109 @@ if ($election_id > 0) {
             padding: 15px 0;
         }
         
-        .btn-group-mobile {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-        
-        .btn-group-mobile .btn {
-            width: 100%;
-        }
-    }
+      .btn-group-mobile {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+      }
+      
+      .btn-group-mobile .btn {
+          width: 100%;
+      }
+  }
+
+  /* Receipt styling */
+  .receipt-print {
+      font-family: 'Courier New', monospace;
+      background: #fff;
+      border: 1px dashed #94a3b8;
+      border-radius: 8px;
+      padding: 16px;
+      color: #0f172a;
+      text-align: left;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+  }
+  .receipt-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      border-bottom: 1px dashed #cbd5e1;
+      padding-bottom: 6px;
+  }
+  .receipt-header .title {
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      font-size: 14px;
+      text-align: center;
+      flex: 1;
+  }
+  .receipt-meta {
+      font-size: 12px;
+      margin: 6px 0 10px;
+      line-height: 1.5;
+  }
+  .receipt-meta strong {
+      display: inline-block;
+      width: 110px;
+  }
+  .receipt-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      margin-bottom: 10px;
+  }
+  .receipt-table th,
+  .receipt-table td {
+      border-bottom: 1px dashed #cbd5e1;
+      padding: 6px 4px;
+  }
+  .receipt-table th {
+      text-align: left;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      font-size: 11px;
+  }
+  .receipt-footer {
+      font-size: 11px;
+      color: #475569;
+      border-top: 1px dashed #cbd5e1;
+      padding-top: 6px;
+      margin-top: 4px;
+      text-align: center;
+  }
+  .receipt-logo {
+      width: 46px;
+      height: 46px;
+      object-fit: contain;
+  }
+
+  @media print {
+      body {
+          background: #fff;
+          margin: 0;
+          padding: 0;
+      }
+      body * {
+          visibility: hidden;
+      }
+      #receiptPrint, #receiptPrint * {
+          visibility: visible;
+      }
+      #receiptPrint {
+          position: absolute;
+          left: 0;
+          top: 0;
+          width: 100%;
+          box-shadow: none;
+          border: 1px solid #0f172a;
+      }
+      .no-print {
+          display: none !important;
+      }
+  }
   </style>
 </head>
 <body>
@@ -658,7 +941,7 @@ if ($election_id > 0) {
         <i class="fas fa-poll"></i>
         <span>Results</span>
     </a></li>
-    <li><a href="index.php" style="background:rgba(239,68,68,0.2);">
+    <li><a href="logout.php" style="background:rgba(239,68,68,0.2);">
         <i class="fas fa-sign-out-alt"></i>
         <span>Logout</span>
     </a></li>
@@ -667,8 +950,14 @@ if ($election_id > 0) {
 
 <!-- Header -->
 <div class="header">
-  <div class="header-title">
-    <i class="fas fa-vote-yea"></i> My Ballot
+  <div class="header-left">
+    <div class="header-logos">
+      <img src="/cpsc logo2.png" alt="CPSC Logo" class="header-logo">
+      <img src="/cpsc-csg.png" alt="CSG Logo" class="header-logo">
+    </div>
+    <div class="header-title">
+      <i class="fas fa-vote-yea"></i> My Ballot
+    </div>
   </div>
   <div class="header-info">
     <i class="fas fa-user-graduate me-1"></i><?= htmlspecialchars($student_name) ?>
@@ -705,6 +994,7 @@ if ($election_id > 0) {
           <option value="<?= $e['election_id'] ?>" <?= $election_id == $e['election_id'] ? 'selected' : '' ?>>
             <?= htmlspecialchars($e['name']) ?> 
             (<?= date('M j, Y', strtotime($e['start_at'])) ?> - <?= date('M j, Y', strtotime($e['end_at'])) ?>)
+            - <?= htmlspecialchars($e['school_year']) ?> <?= htmlspecialchars($e['semester']) ?>
             - <?= $status_text ?>
           </option>
         <?php endforeach; ?>
@@ -712,18 +1002,77 @@ if ($election_id > 0) {
       <?php if (empty($all_elections)): ?>
         <div class="alert alert-warning mt-2 mb-0">
           <i class="fas fa-exclamation-triangle me-2"></i>
-          No elections found. Please contact administrator.
+          No elections found for your school year/semester (<?= htmlspecialchars($student_school_year) ?> <?= htmlspecialchars($student_semester) ?>). Please contact administrator.
         </div>
       <?php endif; ?>
     </div>
     
-    <?php if (isset($_GET['success']) && $_GET['success'] == 1): ?>
+    <?php if (isset($_GET['success']) && $_GET['success'] == 1): 
+        $receipt = $_SESSION['ballot_receipt'] ?? null;
+        if ($receipt && (int)$receipt['election_id'] !== (int)$election_id) {
+            $receipt = null;
+        }
+    ?>
       <div class="success-message">
         <i class="fas fa-check-circle text-success mb-3" style="font-size: 3rem;"></i>
         <h4 class="text-success">Thank You for Voting!</h4>
         <p class="mb-3">Your ballot has been successfully submitted.</p>
-        <a href="student_dashboard.php" class="btn btn-primary">Return to Dashboard</a>
+        <?php if ($receipt && !empty($receipt['selections'])): ?>
+          <div class="mb-3">
+            <div id="receiptPrint" class="receipt-print">
+              <div class="receipt-header">
+                <img src="cpsc logo2.png" alt="CPSC Logo" class="receipt-logo">
+                <div class="title">Official Ballot Receipt</div>
+                <img src="cpsc-csg.png" alt="CSG Logo" class="receipt-logo">
+              </div>
+              <div class="receipt-meta">
+                <div><strong>Election:</strong> <?= htmlspecialchars($receipt['election_name']) ?></div>
+                <div><strong>Student:</strong> <?= htmlspecialchars($student_name) ?></div>
+                <div><strong>Submitted:</strong> <?= date('M j, Y g:i A', strtotime($receipt['submitted_at'])) ?></div>
+                <div><strong>School Yr/Sem:</strong> <?= htmlspecialchars($student_school_year) ?> <?= htmlspecialchars($student_semester) ?></div>
+              </div>
+              <table class="receipt-table">
+                <thead>
+                  <tr>
+                    <th style="width:45%;">Position</th>
+                    <th style="width:55%;">Selected Candidate</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <?php foreach ($receipt['selections'] as $choice): ?>
+                    <tr>
+                      <td><?= htmlspecialchars($choice['position_name']) ?></td>
+                      <td>
+                        <?= htmlspecialchars($choice['candidate_name']) ?>
+                        <?php if (!empty($choice['party_name'])): ?>
+                          <div style="font-size:11px;color:#2563eb;">(<?= htmlspecialchars($choice['party_name']) ?>)</div>
+                        <?php endif; ?>
+                      </td>
+                    </tr>
+                  <?php endforeach; ?>
+                </tbody>
+              </table>
+              <div class="receipt-footer">
+                This serves as your voter acknowledgment. Please keep for your records.
+              </div>
+            </div>
+            <div class="mt-2 d-flex justify-content-end">
+              <button class="btn btn-secondary btn-sm no-print" onclick="window.print();">
+                <i class="fas fa-print me-1"></i> Print Receipt
+              </button>
+            </div>
+          </div>
+        <?php endif; ?>
+        <div class="d-flex flex-wrap gap-2">
+          <a href="student_dashboard.php" class="btn btn-primary">Return to Dashboard</a>
+          <?php if (!empty($election_id)): ?>
+            <a href="student_tally.php?election_id=<?= $election_id ?>" class="btn btn-outline-primary">
+              <i class="fas fa-chart-bar me-1"></i> View Live Tally
+            </a>
+          <?php endif; ?>
+        </div>
       </div>
+      <?php unset($_SESSION['ballot_receipt']); ?>
     <?php elseif ($has_voted && $election_status == 'active'): ?>
       <div class="already-voted">
         <i class="fas fa-exclamation-circle text-danger mb-3" style="font-size: 3rem;"></i>
@@ -748,6 +1097,10 @@ if ($election_id > 0) {
           <?= date('F j, Y g:i A', strtotime($election['start_at'])) ?> to 
           <?= date('F j, Y g:i A', strtotime($election['end_at'])) ?>
         </small>
+        <div class="text-muted">
+          <i class="fas fa-school me-1"></i>
+          <?= htmlspecialchars($student_school_year) ?> <?= htmlspecialchars($student_semester) ?>
+        </div>
         
         <?php if ($election_status == 'upcoming'): ?>
           <div class="alert alert-info mt-2 mb-0">
@@ -763,7 +1116,7 @@ if ($election_id > 0) {
       </div>
       
       <?php if (isset($error_message)): ?>
-        <div class="alert alert-danger"><?= $error_message ?></div>
+        <div class="alert alert-danger"><?= e($error_message) ?></div>
       <?php endif; ?>
       
       <?php if (empty($positions)): ?>
@@ -773,6 +1126,7 @@ if ($election_id > 0) {
         </div>
       <?php else: ?>
         <form method="POST" id="ballotForm">
+          <?= csrf_field() ?>
           <input type="hidden" name="election_id" value="<?= $election_id ?>">
           
           <!-- Disabled overlay for upcoming elections -->

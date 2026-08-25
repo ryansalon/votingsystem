@@ -1,5 +1,6 @@
 <?php
-require_once __DIR__ . '/../config/connect.php';
+require_once __DIR__ . '/../config/bootstrap.php';
+require_role(['admin', 'staff']);
 
 // Fetch position statistics
 $position_stats = $pdo->query("
@@ -11,7 +12,7 @@ $position_stats = $pdo->query("
         COUNT(c.candidate_id) AS candidate_count
     FROM positions p
     LEFT JOIN candidate c ON p.position_id = c.position_id
-    WHERE p.position_name IN ('President', 'Vice President', 'Senator')
+    WHERE p.position_name IN ('President', 'Vice President', 'Governor', 'Vice Governor', 'Senator')
     GROUP BY p.position_id, p.position_name, p.seats, p.sort_order
     ORDER BY p.sort_order ASC
 ")->fetchAll(PDO::FETCH_ASSOC);
@@ -19,6 +20,8 @@ $position_stats = $pdo->query("
 // Get detailed candidate information for each position
 $president_candidates = [];
 $vice_president_candidates = [];
+$governor_candidates = [];
+$vice_governor_candidates = [];
 $senator_candidates = [];
 
 // Get ALL candidates for the total candidates modal
@@ -74,28 +77,38 @@ foreach ($position_stats as $position) {
     ");
     $candidates_query->execute([$position_name]);
     
-    switch ($position_name) {
-        case 'President':
-            $president_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
-            break;
-        case 'Vice President':
-            $vice_president_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
-            break;
-        case 'Senator':
-            $senator_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
-            break;
-    }
+        switch ($position_name) {
+            case 'President':
+                $president_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
+                break;
+            case 'Vice President':
+                $vice_president_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
+                break;
+            case 'Governor':
+                $governor_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
+                break;
+            case 'Vice Governor':
+                $vice_governor_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
+                break;
+            case 'Senator':
+                $senator_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
+                break;
+        }
 }
 
 // Calculate totals
 $total_president_candidates = count($president_candidates);
 $total_vice_president_candidates = count($vice_president_candidates);
+$total_governor_candidates = count($governor_candidates);
+$total_vice_governor_candidates = count($vice_governor_candidates);
 $total_senator_candidates = count($senator_candidates);
 $total_candidates = count($all_candidates);
 
 // Get position details
 $president_position = null;
 $vice_president_position = null;
+$governor_position = null;
+$vice_governor_position = null;
 $senator_position = null;
 
 foreach ($position_stats as $position) {
@@ -105,6 +118,12 @@ foreach ($position_stats as $position) {
             break;
         case 'Vice President':
             $vice_president_position = $position;
+            break;
+        case 'Governor':
+            $governor_position = $position;
+            break;
+        case 'Vice Governor':
+            $vice_governor_position = $position;
             break;
         case 'Senator':
             $senator_position = $position;
@@ -257,6 +276,14 @@ function fixPhotoPath($photo_path) {
             border-color: #7c3aed;
         }
 
+        .stat-card.governor:hover {
+            border-color: #2563eb;
+        }
+
+        .stat-card.vice-governor:hover {
+            border-color: #0ea5e9;
+        }
+
         .stat-card.senator:hover {
             border-color: #059669;
         }
@@ -284,6 +311,14 @@ function fixPhotoPath($photo_path) {
         .stat-icon.vice-president {
             background: #7c3aed;
             box-shadow: 0 8px 24px rgba(124, 58, 237, 0.3);
+        }
+        .stat-icon.governor {
+            background: #2563eb;
+            box-shadow: 0 8px 24px rgba(37, 99, 235, 0.3);
+        }
+        .stat-icon.vice-governor {
+            background: #0ea5e9;
+            box-shadow: 0 8px 24px rgba(14, 165, 233, 0.3);
         }
         .stat-icon.senator {
             background: #059669;
@@ -346,6 +381,14 @@ function fixPhotoPath($photo_path) {
 
         .dashboard-header.vice-president {
             background: #7c3aed;
+        }
+
+        .dashboard-header.governor {
+            background: #2563eb;
+        }
+
+        .dashboard-header.vice-governor {
+            background: #0ea5e9;
         }
 
         .dashboard-header.senator {
@@ -416,6 +459,12 @@ function fixPhotoPath($photo_path) {
         }
         .candidate-card.vice-president::before {
             background: #7c3aed;
+        }
+        .candidate-card.governor::before {
+            background: #2563eb;
+        }
+        .candidate-card.vice-governor::before {
+            background: #0ea5e9;
         }
         .candidate-card.senator::before {
             background: #059669;
@@ -939,6 +988,12 @@ function fixPhotoPath($photo_path) {
         .all-candidate-card.vice-president::before {
             background: #7c3aed;
         }
+        .all-candidate-card.governor::before {
+            background: #2563eb;
+        }
+        .all-candidate-card.vice-governor::before {
+            background: #0ea5e9;
+        }
         .all-candidate-card.senator::before {
             background: #059669;
         }
@@ -989,6 +1044,12 @@ function fixPhotoPath($photo_path) {
         }
         .all-candidate-position.vice-president {
             background: #7c3aed;
+        }
+        .all-candidate-position.governor {
+            background: #2563eb;
+        }
+        .all-candidate-position.vice-governor {
+            background: #0ea5e9;
         }
         .all-candidate-position.senator {
             background: #059669;
@@ -1132,6 +1193,32 @@ function fixPhotoPath($photo_path) {
                 </div>
             </div>
 
+            <div class="stat-card governor" onclick="showPosition('governor')">
+                <div class="stat-icon governor">
+                    <i class="fas fa-landmark"></i>
+                </div>
+                <div class="stat-content">
+                    <h3><?= $total_governor_candidates ?></h3>
+                    <p>Governor Candidates</p>
+                    <div class="stat-subtitle">
+                        <?= $governor_position ? $governor_position['seats'] : '1' ?> seat<?= ($governor_position && $governor_position['seats'] > 1) ? 's' : '' ?> available
+                    </div>
+                </div>
+            </div>
+
+            <div class="stat-card vice-governor" onclick="showPosition('vice-governor')">
+                <div class="stat-icon vice-governor">
+                    <i class="fas fa-user-shield"></i>
+                </div>
+                <div class="stat-content">
+                    <h3><?= $total_vice_governor_candidates ?></h3>
+                    <p>Vice Governor Candidates</p>
+                    <div class="stat-subtitle">
+                        <?= $vice_governor_position ? $vice_governor_position['seats'] : '1' ?> seat<?= ($vice_governor_position && $vice_governor_position['seats'] > 1) ? 's' : '' ?> available
+                    </div>
+                </div>
+            </div>
+
             <div class="stat-card senator" onclick="showPosition('senator')">
                 <div class="stat-icon senator">
                     <i class="fas fa-users"></i>
@@ -1140,7 +1227,7 @@ function fixPhotoPath($photo_path) {
                     <h3><?= $total_senator_candidates ?></h3>
                     <p>Senator Candidates</p>
                     <div class="stat-subtitle">
-                        <?= $senator_position ? $senator_position['seats'] : '12' ?> seat<?= ($senator_position && $senator_position['seats'] > 1) ? 's' : '' ?> available
+                        <?= $senator_position ? $senator_position['seats'] : '2' ?> seat<?= ($senator_position && $senator_position['seats'] > 1) ? 's' : '' ?> available per institute
                     </div>
                 </div>
             </div>
@@ -1159,15 +1246,23 @@ function fixPhotoPath($photo_path) {
 
         <!-- Navigation Tabs -->
         <div class="nav-tabs">
-            <button class="nav-tab active" onclick="showPosition('president')">
+            <button class="nav-tab active" data-position="president" onclick="showPosition('president')">
                 <i class="fas fa-crown"></i>
                 President (<?= $total_president_candidates ?>)
             </button>
-            <button class="nav-tab" onclick="showPosition('vice-president')">
+            <button class="nav-tab" data-position="vice-president" onclick="showPosition('vice-president')">
                 <i class="fas fa-user-friends"></i>
                 Vice President (<?= $total_vice_president_candidates ?>)
             </button>
-            <button class="nav-tab" onclick="showPosition('senator')">
+            <button class="nav-tab" data-position="governor" onclick="showPosition('governor')">
+                <i class="fas fa-landmark"></i>
+                Governor (<?= $total_governor_candidates ?>)
+            </button>
+            <button class="nav-tab" data-position="vice-governor" onclick="showPosition('vice-governor')">
+                <i class="fas fa-user-shield"></i>
+                Vice Governor (<?= $total_vice_governor_candidates ?>)
+            </button>
+            <button class="nav-tab" data-position="senator" onclick="showPosition('senator')">
                 <i class="fas fa-users"></i>
                 Senator (<?= $total_senator_candidates ?>)
             </button>
@@ -1297,6 +1392,130 @@ function fixPhotoPath($photo_path) {
             </div>
         </div>
 
+        <!-- Governor Dashboard -->
+        <div class="dashboard-section" id="governor-dashboard">
+            <div class="dashboard-header governor">
+                <div class="dashboard-title">
+                    <i class="fas fa-landmark"></i>
+                    Governor Candidates
+                </div>
+                <div class="position-info">
+                    <div class="info-badge">
+                        <i class="fas fa-users"></i>
+                        <?= $total_governor_candidates ?> Candidate<?= $total_governor_candidates != 1 ? 's' : '' ?>
+                    </div>
+                    <div class="info-badge">
+                        <i class="fas fa-chair"></i>
+                        <?= $governor_position ? $governor_position['seats'] : '1' ?> Seat<?= ($governor_position && $governor_position['seats'] > 1) ? 's' : '' ?> Available
+                    </div>
+                </div>
+            </div>
+            <div class="candidates-grid">
+                <?php if (empty($governor_candidates)): ?>
+                    <div class="empty-state">
+                        <i class="fas fa-user-slash"></i>
+                        <h3>No Governor Candidates</h3>
+                        <p>No students have registered for the Governor position yet.</p>
+                    </div>
+                <?php else: ?>
+                    <?php foreach ($governor_candidates as $candidate): ?>
+                        <div class="candidate-card governor">
+                            <div class="candidate-header">
+                                <img class="candidate-photo" src="<?= htmlspecialchars(fixPhotoPath($candidate['photo_url'])) ?>" alt="Candidate Photo">
+                                <div class="candidate-basic-info">
+                                    <div class="candidate-name">
+                                        <?= htmlspecialchars($candidate['last_name'] . ', ' . $candidate['first_name'] . ' ' . $candidate['middle_name']) ?>
+                                    </div>
+                                    <div class="candidate-party">
+                                        <i class="fas fa-flag"></i>
+                                        <?= htmlspecialchars($candidate['party_name']) ?>
+                                    </div>
+                                    <div class="candidate-election">
+                                        Election: <?= htmlspecialchars($candidate['election_name']) ?>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="candidate-platform">
+                                <?= nl2br(htmlspecialchars($candidate['platform_text'])) ?>
+                            </div>
+                            <div class="candidate-footer">
+                                <span class="badge <?= $candidate['approved'] ? 'approved' : 'pending' ?>">
+                                    <i class="fas fa-<?= $candidate['approved'] ? 'check-circle' : 'clock' ?>"></i>
+                                    <?= $candidate['approved'] ? 'Approved' : 'Pending Approval' ?>
+                                </span>
+                                <button class="view-profile" onclick="viewProfile(<?= $candidate['candidate_id'] ?>)">
+                                    <i class="fas fa-eye"></i>
+                                    View Profile
+                                </button>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <!-- Vice Governor Dashboard -->
+        <div class="dashboard-section" id="vice-governor-dashboard">
+            <div class="dashboard-header vice-governor">
+                <div class="dashboard-title">
+                    <i class="fas fa-user-shield"></i>
+                    Vice Governor Candidates
+                </div>
+                <div class="position-info">
+                    <div class="info-badge">
+                        <i class="fas fa-users"></i>
+                        <?= $total_vice_governor_candidates ?> Candidate<?= $total_vice_governor_candidates != 1 ? 's' : '' ?>
+                    </div>
+                    <div class="info-badge">
+                        <i class="fas fa-chair"></i>
+                        <?= $vice_governor_position ? $vice_governor_position['seats'] : '1' ?> Seat<?= ($vice_governor_position && $vice_governor_position['seats'] > 1) ? 's' : '' ?> Available
+                    </div>
+                </div>
+            </div>
+            <div class="candidates-grid">
+                <?php if (empty($vice_governor_candidates)): ?>
+                    <div class="empty-state">
+                        <i class="fas fa-user-slash"></i>
+                        <h3>No Vice Governor Candidates</h3>
+                        <p>No students have registered for the Vice Governor position yet.</p>
+                    </div>
+                <?php else: ?>
+                    <?php foreach ($vice_governor_candidates as $candidate): ?>
+                        <div class="candidate-card vice-governor">
+                            <div class="candidate-header">
+                                <img class="candidate-photo" src="<?= htmlspecialchars(fixPhotoPath($candidate['photo_url'])) ?>" alt="Candidate Photo">
+                                <div class="candidate-basic-info">
+                                    <div class="candidate-name">
+                                        <?= htmlspecialchars($candidate['last_name'] . ', ' . $candidate['first_name'] . ' ' . $candidate['middle_name']) ?>
+                                    </div>
+                                    <div class="candidate-party">
+                                        <i class="fas fa-flag"></i>
+                                        <?= htmlspecialchars($candidate['party_name']) ?>
+                                    </div>
+                                    <div class="candidate-election">
+                                        Election: <?= htmlspecialchars($candidate['election_name']) ?>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="candidate-platform">
+                                <?= nl2br(htmlspecialchars($candidate['platform_text'])) ?>
+                            </div>
+                            <div class="candidate-footer">
+                                <span class="badge <?= $candidate['approved'] ? 'approved' : 'pending' ?>">
+                                    <i class="fas fa-<?= $candidate['approved'] ? 'check-circle' : 'clock' ?>"></i>
+                                    <?= $candidate['approved'] ? 'Approved' : 'Pending Approval' ?>
+                                </span>
+                                <button class="view-profile" onclick="viewProfile(<?= $candidate['candidate_id'] ?>)">
+                                    <i class="fas fa-eye"></i>
+                                    View Profile
+                                </button>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </div>
+        </div>
+
         <!-- Senator Dashboard -->
         <div class="dashboard-section" id="senator-dashboard">
             <div class="dashboard-header senator">
@@ -1311,7 +1530,7 @@ function fixPhotoPath($photo_path) {
                     </div>
                     <div class="info-badge">
                         <i class="fas fa-chair"></i>
-                        <?= $senator_position ? $senator_position['seats'] : '12' ?> Seats Available
+                        <?= $senator_position ? $senator_position['seats'] : '2' ?> Seat<?= ($senator_position && $senator_position['seats'] > 1) ? 's' : '' ?> Available per institute
                     </div>
                 </div>
             </div>
@@ -1499,6 +1718,16 @@ function fixPhotoPath($photo_path) {
                 <?php else: ?>
                     <?php foreach ($all_candidates as $candidate): 
                         $position_class = strtolower(str_replace(' ', '-', $candidate['position_name']));
+                        $position_icon = 'users';
+                        if ($position_class === 'president') {
+                            $position_icon = 'crown';
+                        } elseif ($position_class === 'vice-president') {
+                            $position_icon = 'user-friends';
+                        } elseif ($position_class === 'governor') {
+                            $position_icon = 'landmark';
+                        } elseif ($position_class === 'vice-governor') {
+                            $position_icon = 'user-shield';
+                        }
                     ?>
                         <div class="all-candidate-card <?= $position_class ?>">
                             <div class="all-candidate-header">
@@ -1508,10 +1737,7 @@ function fixPhotoPath($photo_path) {
                                         <?= htmlspecialchars($candidate['last_name'] . ', ' . $candidate['first_name']) ?>
                                     </div>
                                     <div class="all-candidate-position <?= $position_class ?>">
-                                        <i class="fas fa-<?= 
-                                            $position_class === 'president' ? 'crown' : 
-                                            ($position_class === 'vice-president' ? 'user-friends' : 'users') 
-                                        ?>"></i>
+                                        <i class="fas fa-<?= $position_icon ?>"></i>
                                         <?= htmlspecialchars($candidate['position_name']) ?>
                                     </div>
                                     <div class="all-candidate-party">
@@ -1554,15 +1780,7 @@ function fixPhotoPath($photo_path) {
             
             // Update active tab
             document.querySelectorAll('.nav-tab').forEach(tab => {
-                tab.classList.remove('active');
-            });
-            
-            // Find and activate the corresponding tab
-            const tabs = document.querySelectorAll('.nav-tab');
-            tabs.forEach(tab => {
-                if (tab.textContent.includes(position.replace('-', ' '))) {
-                    tab.classList.add('active');
-                }
+                tab.classList.toggle('active', tab.dataset.position === position);
             });
             
             // Scroll to the dashboard
