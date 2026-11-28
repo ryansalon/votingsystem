@@ -1,110 +1,41 @@
-# CPSC Voting System
+# CPSC Voting System (Laravel 12)
 
-A web-based **Electronic Voting System** built for Camiguin Polytechnic State College (CPSC) student elections. It supports student voting, staff-level candidate/election management with an admin approval workflow, live tallies, and printable ballot receipts.
+A web-based **Electronic Voting System** built with **Laravel 12 (PHP 8.2+)** and MySQL/MariaDB for **Camiguin Polytechnic State College (CPSC) Central Student Government (CSG)** elections.
 
 ## Tech Stack
 
-| Layer | Technology |
-|---|---|
-| Language | PHP 8.x |
-| Database | MySQL / MariaDB (via PDO, prepared statements) |
-| Frontend | HTML5, CSS3, Bootstrap 5, Tailwind CSS, vanilla JavaScript |
-| Icons/UI | Font Awesome, Lucide |
-| Server | Apache (XAMPP) on Windows |
+- **Backend:** Laravel 12, PHP 8.2+, Eloquent ORM, dual session guards (`web` for Admin/Staff, `student` for Student Voters)
+- **Database:** MySQL / MariaDB (preserving legacy table/column names: `user`, `student`, `institute`, `election`, `positions`, `party`, `candidate`, `ballot`, `vote`, `pending_requests`, `notifications`)
+- **Frontend:** Blade layouts (`layouts/guest`, `layouts/student`, `layouts/admin`) + unified CPSC civic stylesheet (`public/css/cpsc.css`)
+- **Testing:** PHPUnit 11 Feature & Unit tests running against SQLite `:memory:`
 
-No framework — plain PHP with a shared bootstrap for session handling, auth guards, and CSRF.
+## Security & Integrity Highlights
 
-## Features
+- Dual Laravel auth guards + `role` & `student.auth` middleware (JSON `401`/`403` for AJAX)
+- Native Laravel CSRF protection + POST/PUT/DELETE forms for every state-changing action
+- `RateLimiter` brute-force protection on student and admin/staff logins (5 attempts / 10 min)
+- Transactional ballot casting (`BallotService`): row-locked active student verification, term & active-window checks, campus-wide vs. institute eligibility validation, one ballot per election, one vote per position, HMAC-SHA256 + nonce signature digest, and anonymous participation receipts
+- Anonymized ballot records (`BallotRecordController`): never selects or exports `student_id`, and neutralizes CSV formula injection
+- Transactional staff approval workflow (`ApprovalService`): row locking, table/column whitelisting, election overlap & candidate/party business-rule checks, and staff notifications
 
-### Students
-- Self-registration and login (Student ID + password, bcrypt-hashed)
-- Election ballot filtered by school year / semester and institute eligibility
-- Ballot preview modal, server-validated votes, one vote per position
-- Printable ballot receipt after submission
-- Live tally and results pages
+## Quick Start (XAMPP / Local)
 
-### Staff
-- Submit change requests (candidates, elections, parties) for admin approval
-- Pending-request approval workflow (`pending_requests.php`)
-
-### Admins
-- Full management of elections, candidates, positions, parties, institutes, students, and user accounts
-- Approve/reject staff-submitted requests (whitelisted tables/columns)
-- Candidate photo uploads (MIME-validated)
-- Vote tallies and ballot records (anonymized - no voter identity stored in views)
-
-## Security Features
-
-- **Authentication guards** on every page (`require_role()`, `require_admin()`, `require_student()`)
-- **CSRF tokens** on all state-changing forms and destructive actions
-- **Prepared statements everywhere**; SQL identifiers whitelisted
-- **Hardened sessions**: httponly/SameSite cookies, regeneration on login, idle (30 min) and absolute (8 h) timeouts
-- **Server-side ballot validation**: candidate must be approved and belong to the posted position and active election
-- **DB integrity constraints**: `UNIQUE(election_id, student_id)` on ballots, one-vote-per-position per ballot
-- **Vote secrecy**: voter identity is not exposed in tallies or ballot views
-- **Upload hardening**: real MIME checking via `finfo`, size limit, randomized filenames, script execution disabled via `.htaccess`
-- Generic error messages (details go to `error_log`); DB credentials overridable via environment variables
-
-## Project Structure
-
-```
-votingsystem/
-├── public/                     # Web root - the only URL-exposed directory
-│   ├── index.php               # Landing page
-│   ├── login_student.php       # Student authentication
-│   ├── student_signup.php      # Student self-registration
-│   ├── logout.php              # Session destruction
-│   ├── staff_login.php         # Staff login
-│   ├── staff_admin_login.php   # Combined Admin/Staff portal
-│   ├── forgot_password.php     # Password reset info (in-person verification)
-│   ├── student_ballot.php      # Voting page (ballot casting)
-│   ├── student_dashboard.php   # Student home
-│   ├── student_candidates.php  # Browse candidates
-│   ├── student_results.php     # Election results
-│   ├── student_tally.php       # Live tally
-│   ├── election.php            # Manage elections
-│   ├── candidate.php           # Manage candidates (+ uploads)
-│   ├── positions.php           # Positions list
-│   ├── party.php / edit_party.php
-│   ├── institute.php           # Institutes & programs
-│   ├── students.php            # Student registry
-│   ├── user_accounts.php       # Admin/staff account management
-│   ├── edit_user.php / edit_election.php / edit_student.php (admin/)
-│   ├── ballot.php              # Ballot records (anonymized)
-│   ├── vote_tally.php          # Tally dashboard
-│   ├── get_live_tally.php      # JSON endpoint for live updates
-│   ├── pending_requests.php    # Staff request approvals
-│   ├── uploads/                # Candidate photos (.htaccess: no script exec)
-│   └── admin/
-│       ├── admin_index.php     # Admin dashboard
-│       ├── admin_login.php     # Admin login
-│       ├── admin_signup.php    # Admin-only account creation
-│       └── edit_student.php
-├── config/
-│   ├── bootstrap.php           # Sessions, CSRF, auth guards, helpers
-│   ├── connect.php             # PDO connection (env-var overrides supported)
-│   └── .htaccess               # Deny direct web access
-├── database/
-│   └── migration_001_security.sql  # Integrity constraints + indexes
-├── registry_docs/              # Generated voter registry snapshots (gitignored, PII)
-└── README.md
-```
-
-## Getting Started
-
-1. Install [XAMPP](https://www.apachefriends.org/) (PHP 8.x).
-2. Clone/copy this project into `C:\xampp\htdocs\votingsystem`.
-3. Start **Apache** and **MySQL** from the XAMPP Control Panel.
-4. Create the database `votingsystem` (import your schema dump), then run:
-
-   ```sql
-   SOURCE database/migration_001_security.sql;
+1. Start **Apache** and **MySQL** in XAMPP Control Panel.
+2. Configure `.env` (already pre-set for default XAMPP MySQL `votingsystem` / `root` / empty password):
+   ```powershell
+   C:\xampp\mysql\bin\mysql.exe -u root -e "CREATE DATABASE IF NOT EXISTS votingsystem CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+   C:\xampp\php\php.exe artisan migrate --seed
    ```
+   *(If upgrading an existing `votingsystem` MySQL database with data, skip `migrate` or import `database/migration_001_security.sql` — all Eloquent models map directly to the existing table and column names.)*
+3. Run the development server (or serve via XAMPP Apache at `http://localhost/votingsystem/public`):
+   ```powershell
+   C:\xampp\php\php.exe artisan serve
+   ```
+   - **Home / Student Portal:** `http://127.0.0.1:8000`
+   - **Admin / Staff Portal:** `http://127.0.0.1:8000/staff/login` (default seeded admin: `admin` / `AdminPass123!`)
 
-   or import it via phpMyAdmin.
-5. Configure credentials in one of two ways:
-   - Set environment variables: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASS`
-   - Or edit `config/connect.php`
-6. Open <http://localhost/votingsystem/public/index.php>.
+## Running Tests
 
-> **Note:** there is no seeded admin account. Create the first admin by inserting a row into the `user` table with `role='admin'` and a `password_hash` generated by PHP's `password_hash()` - or temporarily run a one-off script locally, then delete it.
+```powershell
+C:\xampp\php\php.exe artisan test
+```
