@@ -1,0 +1,145 @@
+<?php
+
+namespace App\Http\Controllers\Auth;
+
+use App\Http\Controllers\Controller;
+use App\Models\Election;
+use App\Models\Institute;
+use App\Models\Student;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\View\View;
+
+class StudentAuthController extends Controller
+{
+    public function showLogin(): View|RedirectResponse
+    {
+        if (Auth::guard('student')->check()) {
+            return redirect()->route('student.dashboard');
+        }
+
+        $activeElections = Election::query()
+            ->where('start_at', '<=', now())
+            ->where('end_at', '>=', now())
+            ->orderBy('end_at')
+            ->get();
+
+        return view('auth.student-login', compact('activeElections'));
+    }
+
+    public function login(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'student_id' => ['required', 'string', 'max:20'],
+            'password' => ['required', 'string'],
+        ]);
+
+        $key = 'student-login:' . strtolower($validated['student_id']) . '|' . $request->ip();
+        if (RateLimiter::tooManyAttempts($key, 5)) {
+            $mins = max(1, (int)ceil(RateLimiter::availableIn($key) / 60));
+            return back()
+                ->withInput($request->only('student_id'))
+                ->withErrors(['student_id' => "Too many failed login attempts. Try again in {$mins} minute(s)."]);
+        }
+
+        $student = Student::query()->find($validated['student_id']);
+        if (!$student || !Hash::check($validated['password'], $student->password_hash)) {
+            RateLimiter::hit($key, 600);
+            return back()
+                ->withInput($request->only('student_id'))
+                ->withErrors(['student_id' => 'Invalid Student ID or password.']);
+        }
+
+        RateLimiter::clear($key);
+
+        if ($student->status === 'pending') {
+            return back()
+                ->withInput($request->only('student_id'))
+                ->withErrors(['student_id' => 'Your registration is pending administrator approval. Please check back later.']);
+        }
+
+        if ($student->status !== 'active') {
+            return back()
+                ->withInput($request->only('student_id'))
+                ->withErrors(['student_id' => 'Your student account is inactive. Contact the CPSC CSG office for assistance.']);
+        }
+
+        Auth::guard('student')->login($student);
+        $request->session()->regenerate();
+
+        return redirect()->route('student.dashboard');
+    }
+
+    public function showSignup(): View|RedirectResponse
+    {
+        if (Auth::guard('student')->check()) {
+            return redirect()->route('student.dashboard');
+        }
+
+        $institutes = Institute::query()
+            ->orderBy('institute_name')
+            ->orderBy('program_name')
+            ->get();
+
+        $latestElection = Election::query()->orderByDesc('start_at')->first();
+        $defaultSchoolYear = $latestElection?->school_year ?? (date('Y') . '-' . (date('Y') + 1));
+        $defaultSemester = $latestElection?->semester ?? '1st';
+
+        return view('auth.student-signup', compact('institutes', 'defaultSchoolYear', 'defaultSemester'));
+    }
+
+    public function signup(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'student_id' => ['required', 'regex:/^\d{2}-\d{4}$/', 'unique:student,student_id'],
+            'first_name' => ['required', 'string', 'max:100'],
+            'middle_name' => ['nullable', 'string', 'max:100'],
+            'last_name' => ['required', 'string', 'max:100'],
+            'institute_program' => ['required', 'string'],
+            'year_level' => ['required', 'integer', 'between:1,6'],
+            'school_year' => ['required', 'regex:/^\d{4}-\d{4}$/'],
+            'semester' => ['required', 'in:1st,2nd'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+        ], [
+            'student_id.regex' => 'Student ID must match the format ##-#### (for example, 25-0001).',
+            'student_id.unique' => 'That Student ID is already registered.',
+            'school_year.regex' => 'School year must match YYYY-YYYY (for example, 2026-2027).',
+        ]);
+
+        $parts = explode('|', $validated['institute_program'], 2);
+        $instituteName = trim($parts[0] ?? '');
+        $programName = trim($parts[1] ?? '');
+
+        if ($instituteName === '' || $programName === '') {
+            return back()->withInput()->withErrors(['institute_program' => 'Please select a valid institute and program.']);
+        }
+
+        Student::query()->create([
+            'student_id' => $validated['student_id'],
+            'first_name' => $validated['first_name'],
+            'middle_name' => $validated['middle_name'] ?? '',
+            'last_name' => $validated['last_name'],
+            'institute_name' => $instituteName,
+            'program_name' => $programName,
+            'year_level' => $validated['year_level'],
+            'school_year' => $validated['school_year'],
+            'semester' => $validated['semester'],
+            'password_hash' => Hash::make($validated['password']),
+            'status' => 'pending',
+        ]);
+
+        return redirect()->route('student.login')
+            ->with('status', 'Registration submitted. Your account is pending administrator approval before you can log in and vote.');
+    }
+
+    public function logout(Request $request): RedirectResponse
+    {
+        Auth::guard('student')->logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+        return redirect()->route('student.login')->with('status', 'You have been signed out.');
+    }
+}
