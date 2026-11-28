@@ -73,7 +73,7 @@
   </details>
 
   <section class="panel">
-    <form method="GET" action="{{ route('admin.students.index') }}" style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
+    <form method="GET" action="{{ route('admin.students.index') }}" class="filter-bar">
       <input name="search" type="text" class="form-control" style="flex:1; min-width:200px;" placeholder="Search Student ID, name, or program..." value="{{ $search }}" aria-label="Search students">
       <select name="status" class="form-control" style="width:auto;" aria-label="Filter by status">
         <option value="">All Statuses</option>
