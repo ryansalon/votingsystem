@@ -3,30 +3,32 @@ require_once __DIR__ . '/../config/bootstrap.php';
 
 require_admin();
 
+$usersListUrl = app_url('admin/admin_index.php?page=users');
+
 // Get user ID from URL
 $user_id = $_GET['id'] ?? null;
 
 if (!$user_id) {
-    header("Location: admin_index.php?page=users");
+    header('Location: ' . $usersListUrl);
     exit;
 }
 
 // Handle form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_user'])) {
     verify_csrf();
-    $username = $_POST['username'];
-    $email    = $_POST['email'];
-    $role     = $_POST['role'];
+    $username = trim((string)$_POST['username']);
+    $email    = trim((string)$_POST['email']);
+    $role     = (string)$_POST['role'];
 
     $allowed_roles = ['admin', 'staff'];
-    if (!in_array($_POST['role'], $allowed_roles, true)) {
+    if (!in_array($role, $allowed_roles, true)) {
         $error_message = "Invalid role selected!";
     } else {
         try {
             // Update password only if provided
             if (!empty($_POST['password'])) {
                 $password_hash = password_hash($_POST['password'], PASSWORD_DEFAULT);
-                $stmt = $pdo->prepare("UPDATE users
+                $stmt = $pdo->prepare("UPDATE user
                     SET username = :username,
                         email = :email,
                         role = :role,
@@ -40,7 +42,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_user'])) {
                     'user_id'       => $user_id
                 ]);
             } else {
-                $stmt = $pdo->prepare("UPDATE users
+                $stmt = $pdo->prepare("UPDATE user
                     SET username = :username,
                         email = :email,
                         role = :role
@@ -71,7 +73,7 @@ $stmt->execute(['user_id' => $user_id]);
 $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
 if (!$user) {
-    header("Location: admin_index.php?page=users");
+    header('Location: ' . $usersListUrl);
     exit;
 }
 ?>
@@ -568,7 +570,7 @@ if (!$user) {
                         </span>
                     </div>
                 </div>
-                <a href="admin_index.php?page=users" class="back-btn">
+                <a href="<?= e($usersListUrl) ?>" class="back-btn">
                     <i class="fas fa-arrow-left"></i>
                     Back to Users
                 </a>
@@ -672,7 +674,7 @@ if (!$user) {
 
             <!-- Action Buttons -->
             <div class="button-group">
-                <a href="admin_index.php?page=users" class="cancel-btn">
+                <a href="<?= e($usersListUrl) ?>" class="cancel-btn">
                     <i class="fas fa-times"></i>
                     Cancel
                 </a>

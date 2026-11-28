@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/requests.php';
 require_role(['admin', 'staff']);
 
 $current_user_role = $_SESSION['role'] ?? null;
@@ -10,23 +11,14 @@ if ($current_user_role === 'admin' && isset($_SESSION['admin_id'])) {
     $current_user_id = $_SESSION['staff_id'];
 }
 
-function submitPendingRequest(PDO $pdo, $action, $table, $targetId, array $data, $userId) {
-    $stmt = $pdo->prepare("INSERT INTO pending_requests (action_type, target_table, target_id, request_data, requested_by, status, created_at) VALUES (:action_type, :target_table, :target_id, :request_data, :requested_by, 'pending', NOW())");
-    $stmt->execute([
-        'action_type' => $action,
-        'target_table' => $table,
-        'target_id' => $targetId,
-        'request_data' => json_encode($data),
-        'requested_by' => $userId
-    ]);
-}
+$dashboardUrl = app_url(($current_user_role === 'admin' ? 'admin/admin_index.php' : 'staff_index.php') . '?page=home');
 
 // Handle Add Party form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_party'])) {
     verify_csrf();
-    $name          = $_POST['party_name'];
-    $acronym       = $_POST['acronym'];
-    $platform_text = $_POST['platform_text'];
+    $name          = trim((string)$_POST['party_name']);
+    $acronym       = trim((string)$_POST['acronym']);
+    $platform_text = trim((string)$_POST['platform_text']);
 
     try {
         if ($current_user_role === 'staff') {
@@ -35,13 +27,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_party'])) {
                 'acronym' => $acronym,
                 'platform_text' => $platform_text
             ];
-            submitPendingRequest($pdo, 'create', 'party', null, $data, $current_user_id);
+            submit_pending_request($pdo, 'create', 'party', null, $data, $current_user_id);
             echo "<div class='alert success'><i class='fas fa-clock'></i> Party add request submitted for admin approval.</div>";
         } else {
-            $stmt = $pdo->prepare("INSERT INTO party (name, acronym, platform_text) 
-                                   VALUES (:name, :acronym, :platform_text)");
+            $stmt = $pdo->prepare("INSERT INTO party (party_name, acronym, platform_text) 
+                                   VALUES (:party_name, :acronym, :platform_text)");
             $stmt->execute([
-                'name'          => $name,
+                'party_name'    => $name,
                 'acronym'       => $acronym,
                 'platform_text' => $platform_text
             ]);
@@ -56,13 +48,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_party'])) {
     }
 }
 
-// Handle Delete
-if (isset($_GET['delete'])) {
+// Handle Delete (POST-only with CSRF)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_party_id'])) {
     verify_csrf();
-    $id = $_GET['delete'];
+    $id = (int)$_POST['delete_party_id'];
     try {
         if ($current_user_role === 'staff') {
-            submitPendingRequest($pdo, 'delete', 'party', $id, [], $current_user_id);
+            submit_pending_request($pdo, 'delete', 'party', $id, [], $current_user_id);
             echo "<div class='alert success'><i class='fas fa-clock'></i> Party deletion request submitted for admin approval.</div>";
         } else {
             $stmt = $pdo->prepare("DELETE FROM party WHERE party_id = :id");
@@ -586,7 +578,7 @@ $total_parties = count($parties);
     <div class="container">
         <div class="page-header">
             <h1><i class="fas fa-flag"></i> Party Management</h1>
-            <a href="admin_index.php?page=home" class="back-btn">
+            <a href="<?= e($dashboardUrl) ?>" class="back-btn">
                 <i class="fas fa-arrow-left"></i> Back to Dashboard
             </a>
         </div>
@@ -676,14 +668,16 @@ $total_parties = count($parties);
                                 <?= nl2br(htmlspecialchars($party['platform_text'])) ?>
                             </div>
                             <div class="party-actions">
-                                <a href="edit_party.php?id=<?= urlencode($party['party_id']) ?>" class="action-btn edit">
+                                <a href="<?= e(app_url('edit_party.php?id=' . urlencode((string)$party['party_id']))) ?>" class="action-btn edit">
                                     <i class="fas fa-edit"></i> Edit
                                 </a>
-                                <a href="?page=parties&delete=<?= urlencode($party['party_id']) ?>&csrf_token=<?= csrf_token() ?>" 
-                                   onclick="return confirm('Are you sure you want to delete this party? This may affect candidates associated with it.')" 
-                                   class="action-btn delete">
-                                    <i class="fas fa-trash"></i> Delete
-                                </a>
+                                <form method="POST" style="display:inline; flex:1;" onsubmit="return confirm('Are you sure you want to delete this party? This may affect candidates associated with it.');">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="delete_party_id" value="<?= (int)$party['party_id'] ?>">
+                                    <button type="submit" class="action-btn delete" style="width:100%;">
+                                        <i class="fas fa-trash"></i> Delete
+                                    </button>
+                                </form>
                             </div>
                         </div>
                     <?php endforeach; ?>

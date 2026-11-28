@@ -1,401 +1,70 @@
 <?php
 // Start session / hardened bootstrap
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/requests.php';
 
 require_role(['admin']);
 
-// Function to create notifications
-function createNotification($user_id, $user_type, $title, $message, $type = 'info', $related_id = null, $related_type = null) {
-    global $pdo;
-    
-    try {
-        $stmt = $pdo->prepare("
-            INSERT INTO notifications (user_id, user_type, title, message, type, related_id, related_type) 
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        ");
-        $stmt->execute([$user_id, $user_type, $title, $message, $type, $related_id, $related_type]);
-        return true;
-    } catch (PDOException $e) {
-        error_log("Notification creation error: " . $e->getMessage());
-        return false;
-    }
-}
-
-// Function to send notification to staff when request is processed
-function notifyStaffAboutRequest($request_id, $action, $admin_notes = '') {
-    global $pdo;
-    
-    try {
-        // Get request details
-        $stmt = $pdo->prepare("
-            SELECT pr.*, s.staff_id, s.username as staff_name
-            FROM pending_requests pr 
-            LEFT JOIN staff s ON pr.requested_by = s.staff_id 
-            WHERE pr.id = ?
-        ");
-        $stmt->execute([$request_id]);
-        $request = $stmt->fetch(PDO::FETCH_ASSOC);
-        
-        if ($request && $request['staff_id']) {
-            $action_text = $action === 'approved' ? 'approved' : 'rejected';
-            $type = $action === 'approved' ? 'success' : 'error';
-            
-            $title = "Request {$action_text}";
-            $message = "Your {$request['action_type']} request for {$request['target_table']} has been {$action_text}.";
-            
-            if (!empty($admin_notes)) {
-                $message .= " Admin notes: {$admin_notes}";
-            }
-            
-            createNotification(
-                $request['staff_id'], 
-                'staff', 
-                $title, 
-                $message, 
-                $type,
-                $request_id,
-                'pending_request'
-            );
-        }
-    } catch (PDOException $e) {
-        error_log("Staff notification error: " . $e->getMessage());
-    }
-}
-
-// Function to create admin notification when staff submits request
-function notifyAdminAboutNewRequest($request_id) {
-    global $pdo;
-    
-    try {
-        // Get request details
-        $stmt = $pdo->prepare("
-            SELECT pr.*, s.username as staff_username
-            FROM pending_requests pr 
-            LEFT JOIN staff s ON pr.requested_by = s.staff_id 
-            WHERE pr.id = ?
-        ");
-        $stmt->execute([$request_id]);
-        $request = $stmt->fetch(PDO::FETCH_ASSOC);
-        
-        if ($request) {
-            $title = "New Approval Request";
-            $message = "Staff member {$request['staff_username']} submitted a {$request['action_type']} request for {$request['target_table']}.";
-            
-            // Create notification for all admins (user_id = 0 means all admins)
-            createNotification(
-                0, 
-                'admin', 
-                $title, 
-                $message, 
-                'info',
-                $request_id,
-                'pending_request'
-            );
-        }
-    } catch (PDOException $e) {
-        error_log("Admin notification error: " . $e->getMessage());
-    }
-}
-
-// Handle approval/rejection actions
+// Handle approval/rejection actions (POST-only with CSRF, transactional via lib/requests.php)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
+    $adminId = (int)($_SESSION['admin_id'] ?? 0);
+
     if (isset($_POST['approve_request'])) {
-        $request_id = $_POST['request_id'];
-        approveRequest($request_id, $pdo);
+        $result = approve_pending_request($pdo, (int)($_POST['request_id'] ?? 0), $adminId);
+        if ($result['ok']) {
+            $_SESSION['success_message'] = $result['message'];
+        } else {
+            $_SESSION['error_message'] = $result['error'];
+        }
     } elseif (isset($_POST['reject_request'])) {
-        $request_id = $_POST['request_id'];
-        rejectRequest($request_id, $pdo);
+        $result = reject_pending_request($pdo, (int)($_POST['request_id'] ?? 0), $adminId);
+        if ($result['ok']) {
+            $_SESSION['success_message'] = $result['message'];
+        } else {
+            $_SESSION['error_message'] = $result['error'];
+        }
     } elseif (isset($_POST['bulk_action'])) {
-        handleBulkAction($_POST, $pdo);
-    }
-}
-
-// Function to approve a request
-function approveRequest($request_id, $pdo) {
-    try {
-        // Get the request details
-        $stmt = $pdo->prepare("SELECT * FROM pending_requests WHERE id = ?");
-        $stmt->execute([$request_id]);
-        $request = $stmt->fetch(PDO::FETCH_ASSOC);
-        
-        if ($request) {
-            $request_data = json_decode($request['request_data'], true);
-            
-            // Apply the changes based on action_type
-            switch ($request['action_type']) {
-                case 'update':
-                    applyUpdate($request['target_table'], $request['target_id'], $request_data, $pdo);
-                    break;
-                case 'create':
-                    applyCreate($request['target_table'], $request_data, $pdo);
-                    break;
-                case 'delete':
-                    applyDelete($request['target_table'], $request['target_id'], $pdo);
-                    break;
+        $selected = $_POST['selected_requests'] ?? [];
+        $bulkType = $_POST['bulk_action_type'] ?? '';
+        if (!is_array($selected) || empty($selected)) {
+            $_SESSION['error_message'] = 'No requests selected!';
+        } else {
+            $okCount = 0;
+            $errors = [];
+            foreach ($selected as $reqId) {
+                $res = $bulkType === 'approve'
+                    ? approve_pending_request($pdo, (int)$reqId, $adminId)
+                    : ($bulkType === 'reject' ? reject_pending_request($pdo, (int)$reqId, $adminId) : ['ok' => false, 'error' => 'Invalid bulk action.']);
+                if ($res['ok']) {
+                    $okCount++;
+                } else {
+                    $errors[] = '#' . (int)$reqId . ': ' . ($res['error'] ?? 'Failed');
+                }
             }
-            
-            // Update request status
-            $update_stmt = $pdo->prepare("
-                UPDATE pending_requests 
-                SET status = 'approved', 
-                    approved_by = ?, 
-                    approved_at = NOW() 
-                WHERE id = ?
-            ");
-            $update_stmt->execute([$_SESSION['admin_id'], $request_id]);
-            
-            // ✅ Send notification to staff
-            notifyStaffAboutRequest($request_id, 'approved');
-            
-            $_SESSION['success_message'] = "Request approved successfully!";
-        }
-    } catch (Exception $e) {
-        error_log("Approve request error: " . $e->getMessage());
-        $_SESSION['error_message'] = "Error approving request.";
-    }
-}
-
-// Function to reject a request
-function rejectRequest($request_id, $pdo) {
-    try {
-        $stmt = $pdo->prepare("
-            UPDATE pending_requests 
-            SET status = 'rejected', 
-                approved_by = ?, 
-                approved_at = NOW() 
-            WHERE id = ?
-        ");
-        $stmt->execute([$_SESSION['admin_id'], $request_id]);
-        
-        // ✅ Send notification to staff
-        notifyStaffAboutRequest($request_id, 'rejected');
-        
-        $_SESSION['success_message'] = "Request rejected successfully!";
-    } catch (Exception $e) {
-        error_log("Reject request error: " . $e->getMessage());
-        $_SESSION['error_message'] = "Error rejecting request.";
-    }
-}
-
-// Function to handle bulk actions
-function handleBulkAction($post_data, $pdo) {
-    if (!isset($post_data['selected_requests']) || empty($post_data['selected_requests'])) {
-        $_SESSION['error_message'] = "No requests selected!";
-        return;
-    }
-    
-    $selected_requests = $post_data['selected_requests'];
-    $action = $post_data['bulk_action_type'];
-    
-    foreach ($selected_requests as $request_id) {
-        if ($action === 'approve') {
-            approveRequest($request_id, $pdo);
-        } elseif ($action === 'reject') {
-            rejectRequest($request_id, $pdo);
-        }
-    }
-}
-
-// Helper functions to apply changes
-//
-// SECURITY: $table / $column values come from stored JSON request_data and are
-// interpolated into SQL, so both must be strictly validated:
-//   1. Table whitelist (with each table's real primary key).
-//   2. Column names must match ^[a-z_][a-z0-9_]*$ AND exist in the target table
-//      (verified once per request via INFORMATION_SCHEMA).
-$ALLOWED_TABLES = [
-    'student'    => 'student_id',
-    'candidate'  => 'candidate_id',
-    'election'   => 'election_id',
-    'positions'  => 'position_id',
-    'party'      => 'party_id',
-    'institute'  => 'institute_id'
-];
-
-function isAllowedTable($table) {
-    global $ALLOWED_TABLES;
-    return is_string($table) && array_key_exists($table, $ALLOWED_TABLES);
-}
-
-function getAllowedPrimaryKey($table) {
-    global $ALLOWED_TABLES;
-    return $ALLOWED_TABLES[$table] ?? null;
-}
-
-/**
- * Validate a column name for a whitelisted table.
- * Returns true only if the name is well-formed and actually exists in the table.
- */
-function isAllowedColumn(PDO $pdo, string $table, string $column): bool {
-    static $valid_columns = [];
-
-    if (!preg_match('/^[a-z_][a-z0-9_]*$/i', $column)) {
-        error_log("pending_requests: rejected malformed column '{$column}' for table '{$table}'");
-        return false;
-    }
-
-    if (!isset($valid_columns[$table])) {
-        $stmt = $pdo->prepare(
-            "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
-        );
-        $stmt->execute([$table]);
-        $valid_columns[$table] = $stmt->fetchAll(PDO::FETCH_COLUMN);
-    }
-
-    if (!in_array($column, $valid_columns[$table], true)) {
-        error_log("pending_requests: rejected unknown column '{$column}' for table '{$table}'");
-        return false;
-    }
-
-    return true;
-}
-
-/** Filter request data down to columns that are safe to interpolate into SQL. */
-function filterRequestDataColumns(PDO $pdo, string $table, array $data): array {
-    if (!isAllowedTable($table)) {
-        error_log("pending_requests: rejected non-whitelisted table '{$table}'");
-        return [];
-    }
-    $filtered = [];
-    foreach ($data as $column => $value) {
-        if (!is_string($column) || !isAllowedColumn($pdo, $table, $column)) {
-            continue;
-        }
-        $filtered[$column] = $value;
-    }
-    return $filtered;
-}
-
-function applyUpdate($table, $target_id, $data, $pdo) {
-    $set_clause = [];
-    $params = [];
-
-    if (!isAllowedTable($table)) {
-        error_log("pending_requests: applyUpdate rejected non-whitelisted table '{$table}'");
-        throw new RuntimeException('Invalid target table.');
-    }
-
-    if ($table === 'election') {
-        // Ensure user_id points to a valid user record
-        $admin_user_id = null;
-        if (!empty($_SESSION['admin_id'])) {
-            $check = $pdo->prepare("SELECT user_id FROM user WHERE user_id = ?");
-            $check->execute([$_SESSION['admin_id']]);
-            $admin_user_id = $check->fetchColumn() ?: null;
-        }
-        if (!$admin_user_id) {
-            $admin_user_id = $pdo->query("SELECT user_id FROM user ORDER BY user_id ASC LIMIT 1")->fetchColumn();
-        }
-        $data['user_id'] = $admin_user_id;
-    }
-
-    // Drop any column that is not a real column of the whitelisted table
-    $data = filterRequestDataColumns($pdo, $table, is_array($data) ? $data : []);
-    if (empty($data)) {
-        error_log("pending_requests: applyUpdate has no valid columns for table '{$table}'");
-        throw new RuntimeException('No valid columns to update.');
-    }
-
-    foreach ($data as $column => $value) {
-        $set_clause[] = "`$column` = ?";
-        $params[] = $value;
-    }
-    
-    $params[] = $target_id;
-    $pk = getAllowedPrimaryKey($table);
-    $sql = "UPDATE `$table` SET " . implode(', ', $set_clause) . " WHERE `$pk` = ?";
-    
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-}
-
-function applyCreate($table, $data, $pdo) {
-    if (!isAllowedTable($table)) {
-        error_log("pending_requests: applyCreate rejected non-whitelisted table '{$table}'");
-        throw new RuntimeException('Invalid target table.');
-    }
-
-    // Ensure election.user_id uses a valid user table id BEFORE building columns/placeholders
-    if ($table === 'election') {
-        // If current admin exists in user table, use that; otherwise fallback to first user id
-        $admin_user_id = null;
-        if (!empty($_SESSION['admin_id'])) {
-            $check = $pdo->prepare("SELECT user_id FROM user WHERE user_id = ?");
-            $check->execute([$_SESSION['admin_id']]);
-            $admin_user_id = $check->fetchColumn() ?: null;
-        }
-        if (!$admin_user_id) {
-            $admin_user_id = $pdo->query("SELECT user_id FROM user ORDER BY user_id ASC LIMIT 1")->fetchColumn();
-        }
-        $data['user_id'] = $admin_user_id;
-    }
-
-    // Drop any column that is not a real column of the whitelisted table
-    $data = filterRequestDataColumns($pdo, $table, is_array($data) ? $data : []);
-    if (empty($data)) {
-        error_log("pending_requests: applyCreate has no valid columns for table '{$table}'");
-        throw new RuntimeException('No valid columns to insert.');
-    }
-
-    $columns = implode(', ', array_map(function ($c) { return "`$c`"; }, array_keys($data)));
-    $placeholders = implode(', ', array_fill(0, count($data), '?'));
-    
-    $sql = "INSERT INTO `$table` ($columns) VALUES ($placeholders)";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute(array_values($data));
-}
-
-function applyDelete($table, $target_id, $pdo) {
-    if (!isAllowedTable($table)) {
-        error_log("pending_requests: applyDelete rejected non-whitelisted table '{$table}'");
-        throw new RuntimeException('Invalid target table.');
-    }
-    $primary_key = getAllowedPrimaryKey($table);
-    $sql = "DELETE FROM `$table` WHERE `$primary_key` = ?";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute([$target_id]);
-}
-
-function getPrimaryKey($table) {
-    $primary_keys = [
-        'student' => 'student_id',
-        'candidate' => 'candidate_id',
-        'election' => 'election_id',
-        'positions' => 'position_id',
-        'party' => 'party_id',
-        'institute' => 'institute_id'
-    ];
-    
-    return $primary_keys[$table] ?? 'id';
-}
-
-// ✅ Enhanced function to format student data for better display
-function formatStudentData($request_data, $target_table) {
-    if ($target_table === 'student') {
-        $data = json_decode($request_data, true);
-        $formatted = "";
-        foreach ($data as $key => $value) {
-            if ($key !== 'password_hash') { // Don't show password
-                $formatted .= "<strong>" . ucfirst(str_replace('_', ' ', $key)) . ":</strong> " . 
-                            htmlspecialchars($value) . "<br>";
+            if ($okCount > 0) {
+                $_SESSION['success_message'] = "{$okCount} request(s) processed successfully.";
+            }
+            if (!empty($errors)) {
+                $_SESSION['error_message'] = implode(' | ', $errors);
             }
         }
-        return $formatted;
     }
-    return json_encode(json_decode($request_data, true), JSON_PRETTY_PRINT);
 }
 
-// Fetch pending requests
+// Fetch pending requests with requester & approver usernames from `user` table
 try {
     $search = $_GET['search'] ?? '';
     $status = $_GET['status'] ?? 'pending';
     $type = $_GET['type'] ?? '';
     
-    // Build the main query
     $query = "
-        SELECT pr.* 
+        SELECT pr.*,
+               req.username AS requester_username,
+               app.username AS approver_username
         FROM pending_requests pr
+        LEFT JOIN user req ON pr.requested_by = req.user_id
+        LEFT JOIN user app ON pr.approved_by = app.user_id
         WHERE 1=1
     ";
     
@@ -413,7 +82,8 @@ try {
     }
     
     if (!empty($search)) {
-        $query .= " AND (pr.target_table LIKE ? OR pr.target_id LIKE ? OR pr.request_data LIKE ?)";
+        $query .= " AND (pr.target_table LIKE ? OR pr.target_id LIKE ? OR pr.request_data LIKE ? OR req.username LIKE ?)";
+        $params[] = "%$search%";
         $params[] = "%$search%";
         $params[] = "%$search%";
         $params[] = "%$search%";
@@ -850,7 +520,7 @@ function getStatusBadgeColor($status) {
     <?php if (isset($_SESSION['success_message'])): ?>
         <div class="alert alert-success">
             <i class="fas fa-check-circle"></i>
-            <?= $_SESSION['success_message'] ?>
+            <?= e($_SESSION['success_message']) ?>
             <?php unset($_SESSION['success_message']); ?>
         </div>
     <?php endif; ?>
@@ -858,7 +528,7 @@ function getStatusBadgeColor($status) {
     <?php if (isset($_SESSION['error_message'])): ?>
         <div class="alert alert-danger">
             <i class="fas fa-exclamation-circle"></i>
-            <?= $_SESSION['error_message'] ?>
+            <?= e($_SESSION['error_message']) ?>
             <?php unset($_SESSION['error_message']); ?>
         </div>
     <?php endif; ?>
@@ -919,97 +589,99 @@ function getStatusBadgeColor($status) {
     <!-- Requests Table -->
     <div class="card">
         <?php if (count($pending_requests) > 0): ?>
+            <!-- Standalone bulk form so per-row Approve/Reject forms are NOT nested -->
             <form method="POST" id="bulkActionForm">
                 <?= csrf_field() ?>
-                <div class="table-responsive">
-                    <table class="table">
-                        <thead>
-                            <tr>
-                                <?php if ($status === 'pending'): ?>
-                                <th width="30">
-                                    <input type="checkbox" id="selectAll" class="checkbox">
-                                </th>
-                                <?php endif; ?>
-                                <th>ID</th>
-                                <th>Requested By</th>
-                                <th>Action</th>
-                                <th>Target Table</th>
-                                <th>Target ID</th>
-                                <th>Request Data</th>
-                                <th>Status</th>
-                                <th>Created</th>
-                                <th>Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <?php foreach ($pending_requests as $request): ?>
-                            <tr>
-                                <?php if ($status === 'pending'): ?>
-                                <td>
-                                    <input type="checkbox" name="selected_requests[]" value="<?= $request['id'] ?>" class="checkbox" form="bulkActionForm">
-                                </td>
-                                <?php endif; ?>
-                                <td>#<?= $request['id'] ?></td>
-                                <td>
-                                    <strong>Staff ID: <?= $request['requested_by'] ?></strong>
-                                </td>
-                                <td>
-                                    <span class="badge bg-<?= getActionBadgeColor($request['action_type']) ?>">
-                                        <?= ucfirst($request['action_type']) ?>
-                                    </span>
-                                </td>
-                                <td>
-                                    <span class="badge bg-secondary"><?= $request['target_table'] ?></span>
-                                </td>
-                                <td><?= $request['target_id'] ?: 'N/A' ?></td>
-                                <td>
-                                    <button type="button" class="btn btn-outline btn-sm" 
-                                            onclick="viewRequestData(<?= htmlspecialchars(json_encode($request)) ?>)">
-                                        <i class="fas fa-eye"></i> View Data
-                                    </button>
-                                </td>
-                                <td>
-                                    <span class="badge bg-<?= getStatusBadgeColor($request['status']) ?>">
-                                        <?= ucfirst($request['status']) ?>
-                                    </span>
-                                    <?php if ($request['status'] !== 'pending'): ?>
-                                        <br>
-                                        <small>By: Admin <?= $request['approved_by'] ?? '' ?></small>
-                                        <br>
-                                        <small><?= date('M j, Y g:i A', strtotime($request['approved_at'])) ?></small>
-                                    <?php endif; ?>
-                                </td>
-                                <td><?= date('M j, Y g:i A', strtotime($request['created_at'])) ?></td>
-                                <td>
-                                    <?php if ($request['status'] === 'pending'): ?>
-                                    <div style="display: flex; gap: 4px;">
-                                        <form method="POST" style="display: inline;">
-                                            <?= csrf_field() ?>
-                                            <input type="hidden" name="request_id" value="<?= $request['id'] ?>">
-                                            <button type="submit" name="approve_request" class="btn btn-success btn-sm" 
-                                                    onclick="return confirm('Are you sure you want to approve this request?')">
-                                                <i class="fas fa-check"></i>
-                                            </button>
-                                        </form>
-                                        <form method="POST" style="display: inline;">
-                                            <?= csrf_field() ?>
-                                            <input type="hidden" name="request_id" value="<?= $request['id'] ?>">
-                                            <button type="submit" name="reject_request" class="btn btn-danger btn-sm"
-                                                    onclick="return confirm('Are you sure you want to reject this request?')">
-                                                <i class="fas fa-times"></i>
-                                            </button>
-                                        </form>
-                                    </div>
-                                    <?php else: ?>
-                                    <span class="text-muted">Processed</span>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                            <?php endforeach; ?>
-                        </tbody>
-                    </table>
-                </div>
             </form>
+            <div class="table-responsive">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <?php if ($status === 'pending'): ?>
+                            <th width="30">
+                                <input type="checkbox" id="selectAll" class="checkbox">
+                            </th>
+                            <?php endif; ?>
+                            <th>ID</th>
+                            <th>Requested By</th>
+                            <th>Action</th>
+                            <th>Target Table</th>
+                            <th>Target ID</th>
+                            <th>Request Data</th>
+                            <th>Status</th>
+                            <th>Created</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($pending_requests as $request): ?>
+                        <tr>
+                            <?php if ($status === 'pending'): ?>
+                            <td>
+                                <input type="checkbox" name="selected_requests[]" value="<?= (int)$request['id'] ?>" class="checkbox" form="bulkActionForm">
+                            </td>
+                            <?php endif; ?>
+                            <td>#<?= (int)$request['id'] ?></td>
+                            <td>
+                                <strong><?= e($request['requester_username'] ?: ('Staff #' . $request['requested_by'])) ?></strong>
+                            </td>
+                            <td>
+                                <span class="badge bg-<?= e(getActionBadgeColor($request['action_type'])) ?>">
+                                    <?= e(ucfirst($request['action_type'])) ?>
+                                </span>
+                            </td>
+                            <td>
+                                <span class="badge bg-secondary"><?= e($request['target_table']) ?></span>
+                            </td>
+                            <td><?= e($request['target_id'] ?: 'N/A') ?></td>
+                            <td>
+                                <button type="button" class="btn btn-outline btn-sm" 
+                                        data-request="<?= e(json_encode($request)) ?>"
+                                        onclick="viewRequestData(JSON.parse(this.getAttribute('data-request')))">
+                                    <i class="fas fa-eye"></i> View Data
+                                </button>
+                            </td>
+                            <td>
+                                <span class="badge bg-<?= e(getStatusBadgeColor($request['status'])) ?>">
+                                    <?= e(ucfirst($request['status'])) ?>
+                                </span>
+                                <?php if ($request['status'] !== 'pending'): ?>
+                                    <br>
+                                    <small>By: <?= e($request['approver_username'] ?: ('Admin #' . ($request['approved_by'] ?? ''))) ?></small>
+                                    <br>
+                                    <small><?= !empty($request['approved_at']) ? date('M j, Y g:i A', strtotime($request['approved_at'])) : '' ?></small>
+                                <?php endif; ?>
+                            </td>
+                            <td><?= date('M j, Y g:i A', strtotime($request['created_at'])) ?></td>
+                            <td>
+                                <?php if ($request['status'] === 'pending'): ?>
+                                <div style="display: flex; gap: 4px;">
+                                    <form method="POST" style="display: inline;">
+                                        <?= csrf_field() ?>
+                                        <input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>">
+                                        <button type="submit" name="approve_request" class="btn btn-success btn-sm" 
+                                                onclick="return confirm('Are you sure you want to approve this request?')">
+                                            <i class="fas fa-check"></i>
+                                        </button>
+                                    </form>
+                                    <form method="POST" style="display: inline;">
+                                        <?= csrf_field() ?>
+                                        <input type="hidden" name="request_id" value="<?= (int)$request['id'] ?>">
+                                        <button type="submit" name="reject_request" class="btn btn-danger btn-sm"
+                                                onclick="return confirm('Are you sure you want to reject this request?')">
+                                            <i class="fas fa-times"></i>
+                                        </button>
+                                    </form>
+                                </div>
+                                <?php else: ?>
+                                <span class="text-muted">Processed</span>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
         <?php else: ?>
             <div class="empty-state">
                 <i class="fas fa-inbox"></i>
@@ -1038,22 +710,36 @@ function getStatusBadgeColor($status) {
     </div>
 
     <script>
+    function escapeHtml(value) {
+        const div = document.createElement('div');
+        div.textContent = value == null ? '' : String(value);
+        return div.innerHTML;
+    }
+
     function viewRequestData(request) {
-        const requestData = JSON.parse(request.request_data);
+        let requestData = {};
+        try {
+            requestData = JSON.parse(request.request_data || '{}') || {};
+        } catch (err) {
+            requestData = {};
+        }
         let content;
         
-        // Enhanced display for student data
+        // Enhanced display for student data (all values safely HTML-escaped)
         if (request.target_table === 'student') {
             content = '<div class="formatted-data">';
             for (const [key, value] of Object.entries(requestData)) {
-                if (key !== 'password_hash') { // Don't show password
+                if (key !== 'password_hash') {
                     const formattedKey = key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
-                    content += `<p><strong>${formattedKey}:</strong> ${value}</p>`;
+                    content += `<p><strong>${escapeHtml(formattedKey)}:</strong> ${escapeHtml(value)}</p>`;
                 }
             }
             content += '</div>';
         } else {
-            content = `<div class="json-display">${JSON.stringify(requestData, null, 2)}</div>`;
+            const sanitized = Object.fromEntries(
+                Object.entries(requestData).filter(([k]) => k !== 'password_hash')
+            );
+            content = `<div class="json-display">${escapeHtml(JSON.stringify(sanitized, null, 2))}</div>`;
         }
         
         document.getElementById('requestDataContent').innerHTML = content;

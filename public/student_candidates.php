@@ -1,4 +1,3 @@
-
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
 
@@ -20,7 +19,7 @@ $election_id = isset($_GET['election_id']) ? intval($_GET['election_id']) : 0;
 $elections = $pdo->query("
     SELECT election_id, name, start_at, end_at 
     FROM election 
-    WHERE status = 'active'
+    WHERE start_at <= NOW() AND end_at >= NOW()
     ORDER BY start_at ASC
 ")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -610,8 +609,8 @@ foreach ($candidates as $candidate) {
 <div class="header">
   <div class="header-left">
     <div class="header-logos">
-      <img src="/cpsc logo2.png" alt="CPSC Logo" class="header-logo">
-      <img src="/cpsc-csg.png" alt="CSG Logo" class="header-logo">
+      <img src="<?= e(asset_url('cpsc logo2.png')) ?>" alt="CPSC Logo" class="header-logo">
+      <img src="<?= e(asset_url('cpsc-csg.png')) ?>" alt="CSG Logo" class="header-logo">
     </div>
     <div class="header-title">
       <i class="fas fa-users"></i> View Candidates
@@ -669,7 +668,7 @@ foreach ($candidates as $candidate) {
                   <div class="candidate-card">
                     <div class="candidate-photo-container">
                       <?php if (!empty($candidate['photo_url'])): ?>
-                        <img src="<?= htmlspecialchars($candidate['photo_url']) ?>" alt="Candidate Photo" class="candidate-photo">
+                        <img src="<?= e(asset_url($candidate['photo_url'])) ?>" alt="Candidate Photo" class="candidate-photo" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                       <?php else: ?>
                         <div class="no-photo">
                           <i class="fas fa-user"></i>
@@ -704,8 +703,12 @@ foreach ($candidates as $candidate) {
                         </div>
                       <?php endif; ?>
                       
+                      <?php
+                        $modalCandidate = $candidate;
+                        $modalCandidate['resolved_photo_url'] = !empty($candidate['photo_url']) ? asset_url($candidate['photo_url']) : '';
+                      ?>
                       <button class="btn profile-btn" data-bs-toggle="modal" data-bs-target="#candidateProfileModal" 
-                              data-candidate='<?= json_encode($candidate) ?>'>
+                              data-candidate="<?= e(json_encode($modalCandidate)) ?>">
                         <i class="fas fa-user-circle"></i> View Profile
                       </button>
                     </div>
@@ -778,40 +781,48 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     
     // Handle candidate profile modal
+    function escapeHtml(value) {
+        const div = document.createElement('div');
+        div.textContent = value == null ? '' : String(value);
+        return div.innerHTML;
+    }
+
     const profileModal = document.getElementById('candidateProfileModal');
     if (profileModal) {
         profileModal.addEventListener('show.bs.modal', function(event) {
             const button = event.relatedTarget;
             const candidateData = JSON.parse(button.getAttribute('data-candidate'));
+            const fullName = [candidateData.first_name, candidateData.middle_name, candidateData.last_name].filter(Boolean).join(' ');
+            const photoSrc = candidateData.resolved_photo_url || '';
             
-            // Build profile HTML
+            // Build profile HTML safely (all dynamic values HTML-escaped)
             let profileHTML = `
                 <div class="text-center mb-4">
-                    ${candidateData.photo_url ? 
-                        `<img src="${candidateData.photo_url}" alt="Candidate Photo" class="modal-profile-photo">` : 
+                    ${photoSrc ? 
+                        `<img src="${escapeHtml(photoSrc)}" alt="Candidate Photo" class="modal-profile-photo">` : 
                         `<div class="modal-profile-photo d-flex align-items-center justify-content-center bg-light">
                             <i class="fas fa-user fa-3x text-muted"></i>
                          </div>`
                     }
-                    <h3 class="mt-3">${candidateData.first_name} ${candidateData.middle_name ? candidateData.middle_name + ' ' : ''}${candidateData.last_name}</h3>
-                    <p class="text-muted">Candidate for ${candidateData.position_name}</p>
+                    <h3 class="mt-3">${escapeHtml(fullName)}</h3>
+                    <p class="text-muted">Candidate for ${escapeHtml(candidateData.position_name)}</p>
                 </div>
                 
                 <div class="profile-details">
                     <div class="profile-detail-item">
                         <div class="profile-detail-label">Year Level:</div>
-                        <div class="profile-detail-value">Year ${candidateData.year_level}</div>
+                        <div class="profile-detail-value">Year ${escapeHtml(candidateData.year_level)}</div>
                     </div>
                     
                     <div class="profile-detail-item">
                         <div class="profile-detail-label">Student ID:</div>
-                        <div class="profile-detail-value">${candidateData.student_id}</div>
+                        <div class="profile-detail-value">${escapeHtml(candidateData.student_id)}</div>
                     </div>
                     
                     <div class="profile-detail-item">
                         <div class="profile-detail-label">Political Party:</div>
                         <div class="profile-detail-value">
-                            <span class="badge bg-primary">${candidateData.party_name} ${candidateData.party_acronym ? '(' + candidateData.party_acronym + ')' : ''}</span>
+                            <span class="badge bg-primary">${escapeHtml(candidateData.party_name)} ${candidateData.party_acronym ? '(' + escapeHtml(candidateData.party_acronym) + ')' : ''}</span>
                         </div>
                     </div>
                     
@@ -820,7 +831,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         <div class="profile-detail-label">Party Platform:</div>
                         <div class="profile-detail-value">
                             <div class="party-platform small">
-                                ${candidateData.party_platform.replace(/\n/g, '<br>')}
+                                ${escapeHtml(candidateData.party_platform).replace(/\n/g, '<br>')}
                             </div>
                         </div>
                     </div>
@@ -831,7 +842,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         <div class="profile-detail-label">Personal Platform:</div>
                         <div class="profile-detail-value">
                             <div class="candidate-platform small">
-                                ${candidateData.platform_text.replace(/\n/g, '<br>')}
+                                ${escapeHtml(candidateData.platform_text).replace(/\n/g, '<br>')}
                             </div>
                         </div>
                     </div>

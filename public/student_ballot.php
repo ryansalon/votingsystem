@@ -1,6 +1,6 @@
-
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/voting.php';
 require_student();
 
 $student_id = $_SESSION['student_id'];
@@ -68,157 +68,34 @@ if ($election_id > 0) {
 // Process form submission - ONLY for active elections
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_ballot'])) {
     verify_csrf();
-    try {
-        if (empty($allowed_election_ids) || !in_array($election_id, $allowed_election_ids, true)) {
-            $error_message = "You cannot submit a ballot for an election outside your school year/semester.";
-        } else {
-            // Start transaction
-            $pdo->beginTransaction();
+    $post_election_id = isset($_POST['election_id']) ? (int)$_POST['election_id'] : $election_id;
+    $castResult = validate_and_cast_ballot(
+        $pdo,
+        (string)$student_id,
+        (string)$student_institute,
+        (string)$student_school_year,
+        (string)$student_semester,
+        $post_election_id,
+        $_POST['vote'] ?? []
+    );
 
-            // Lock the student record to prevent race conditions
-            $lock_stmt = $pdo->prepare("SELECT student_id FROM student WHERE student_id = ? FOR UPDATE");
-            $lock_stmt->execute([$student_id]);
+    if ($castResult['ok']) {
+        $_SESSION['ballot_receipt'] = [
+            'election_id' => $post_election_id,
+            'election_name' => $castResult['election_name'],
+            'submitted_at' => $castResult['submitted_at'],
+            'selections' => $castResult['selections'],
+        ];
+        header('Location: student_ballot.php?success=1&election_id=' . $post_election_id);
+        exit;
+    }
 
-            // Check AGAIN if student has voted inside the transaction
-            $check_stmt = $pdo->prepare("SELECT COUNT(*) FROM ballot WHERE election_id = ? AND student_id = ?");
-            $check_stmt->execute([$election_id, $student_id]);
-            if ($check_stmt->fetchColumn() > 0) {
-                $pdo->rollBack();
-                $error_message = "You have already voted in this election.";
-                $has_voted = true; // Update local state
-            } else {
-                // Check if election is active (current time between start and end)
-                $stmt = $pdo->prepare("SELECT name, start_at, end_at FROM election WHERE election_id = ?");
-                $stmt->execute([$election_id]);
-                $election = $stmt->fetch(PDO::FETCH_ASSOC);
-                
-                $now = date('Y-m-d H:i:s');
-                if ($now < $election['start_at'] || $now > $election['end_at']) {
-                    $pdo->rollBack();
-                    $error_message = "This election is not currently active. Voting is only allowed during the election period.";
-                } else {
-                    
-                    // Generate signature hash
-                    $signature_hash = hash('sha256', $student_id . time());
-                    
-                    // Insert ballot record
-                    $stmt = $pdo->prepare("
-                        INSERT INTO ballot (election_id, student_id, submitted_at, signature_hash) 
-                        VALUES (?, ?, NOW(), ?)
-                    ");
-                    $stmt->execute([$election_id, $student_id, $signature_hash]);
-                    $ballot_id = $pdo->lastInsertId();
-                    
-                    // Insert vote records
-                    $stmt = $pdo->prepare("
-                        INSERT INTO vote (ballot_id, position_id, candidate_id, cast_at) 
-                        VALUES (?, ?, ?, NOW())
-                    ");
-                    
-                    // SECURITY: validate every vote server-side. A candidate is only
-                    // acceptable if it is approved AND belongs to the posted position
-                    // AND belongs to this election.
-                    $validate_stmt = $pdo->prepare("
-                        SELECT COUNT(*) FROM candidate
-                        WHERE candidate_id = ? AND position_id = ? AND election_id = ? AND approved = 1
-                    ");
-                    $seen_positions = [];
-                    $votes_cast = 0;
-                    $ballot_error = false;
-                    foreach ($_POST['vote'] as $position_id => $candidate_id) {
-                        $position_id  = (int)$position_id;
-                        $candidate_id = (int)$candidate_id;
-                        if ($candidate_id <= 0) {
-                            continue;
-                        }
-                        $validate_stmt->execute([$candidate_id, $position_id, $election_id]);
-                        if ((int)$validate_stmt->fetchColumn() === 0) {
-                            $pdo->rollBack();
-                            $ballot_error = true;
-                            $error_message = "Invalid vote detected. Your ballot was not submitted. Please try again.";
-                            break;
-                        }
-                        // Enforce one vote per position
-                        if (!isset($seen_positions[$position_id])) {
-                            $seen_positions[$position_id] = true;
-                            $stmt->execute([$ballot_id, $position_id, $candidate_id]);
-                            $votes_cast++;
-                        }
-                    }
-                    if ($votes_cast === 0 && !$ballot_error) {
-                        $pdo->rollBack();
-                        $ballot_error = true;
-                        $error_message = "No valid votes were submitted. Please select at least one candidate.";
-                    }
-
-                    if (!$ballot_error) {
-                    $pdo->commit();
-
-                    // Build a receipt of selections to show after redirect
-                    $selected_candidate_ids = array_values(array_filter($_POST['vote'], function ($val) {
-                        return !empty($val);
-                    }));
-
-                    if (!empty($selected_candidate_ids)) {
-                        $placeholders = implode(',', array_fill(0, count($selected_candidate_ids), '?'));
-                        $receipt_stmt = $pdo->prepare("
-                            SELECT 
-                                c.candidate_id,
-                                p.position_name,
-                                CONCAT(s.first_name, ' ', IFNULL(s.middle_name, ''), ' ', s.last_name) AS candidate_name,
-                                pa.party_name
-                            FROM candidate c
-                            JOIN positions p ON c.position_id = p.position_id
-                            JOIN student s ON c.student_id = s.student_id
-                            LEFT JOIN party pa ON c.party_id = pa.party_id
-                            WHERE c.candidate_id IN ($placeholders)
-                            ORDER BY p.position_name, s.last_name
-                        ");
-                        $receipt_stmt->execute($selected_candidate_ids);
-                        $selections = $receipt_stmt->fetchAll(PDO::FETCH_ASSOC);
-                        $positionPriority = function($name) {
-                            $n = strtolower(trim($name));
-                            if (strpos($n, 'president') === 0) return 1;
-                            if (strpos($n, 'vice president') === 0) return 2;
-                            if (strpos($n, 'senator') === 0) return 3;
-                            if (strpos($n, 'governor') === 0) return 4;
-                            if (strpos($n, 'vice governor') === 0) return 5;
-                            return 99;
-                        };
-                        usort($selections, function ($a, $b) use ($positionPriority) {
-                            $pa = $positionPriority($a['position_name']);
-                            $pb = $positionPriority($b['position_name']);
-                            if ($pa !== $pb) {
-                                return $pa <=> $pb;
-                            }
-                            return strcasecmp($a['candidate_name'], $b['candidate_name']);
-                        });
-                    } else {
-                        $selections = [];
-                    }
-
-                    $_SESSION['ballot_receipt'] = [
-                        'election_id' => $election_id,
-                        'election_name' => $election['name'] ?? '',
-                        'submitted_at' => date('Y-m-d H:i:s'),
-                        'selections' => $selections
-                    ];
-                    
-                    // Redirect to success page
-                    header('Location: student_ballot.php?success=1&election_id=' . $election_id);
-                    exit;
-                    }
-                }
-            }
-        }
-
-    } catch (Exception $e) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-        $error_message = "An error occurred while submitting your ballot. Please try again.";
+    $error_message = $castResult['error'];
+    if (!empty($castResult['already_voted'])) {
+        $has_voted = true;
     }
 }
+
 // Fetch election details
 $election = null;
 $election_status = ''; // 'upcoming', 'active', 'completed'
@@ -226,87 +103,19 @@ if ($election_id > 0) {
     $stmt = $pdo->prepare("SELECT * FROM election WHERE election_id = ?");
     $stmt->execute([$election_id]);
     $election = $stmt->fetch(PDO::FETCH_ASSOC);
-    
+
     if ($election) {
-        $now = date('Y-m-d H:i:s');
-        $start = $election['start_at'];
-        $end = $election['end_at'];
-        
-        // Use the EXACT SAME LOGIC as election.php
-        if ($now >= $start && $now <= $end) {
-            $election_status = 'active';
-        } elseif ($now < $start) {
-            $election_status = 'upcoming';
-        } else {
-            $election_status = 'completed';
-        }
+        $election_status = election_status($election);
     }
 }
 
-// Fetch positions for the selected election
+// Fetch all eligible positions and candidates in a single query (no N+1)
 $positions = [];
-if ($election_id > 0) {
-    $stmt = $pdo->prepare("
-        SELECT DISTINCT p.position_id, p.position_name 
-        FROM positions p
-        JOIN candidate c ON p.position_id = c.position_id
-        JOIN student s ON c.student_id = s.student_id
-        WHERE c.election_id = :election_id 
-          AND c.approved = 1
-          AND (
-                LOWER(p.position_name) IN ('president', 'vice president')
-             OR (LOWER(p.position_name) IN ('senator', 'governor', 'vice governor') AND s.institute_name = :institute_name)
-          )
-        ORDER BY 
-            CASE 
-                WHEN LOWER(p.position_name) = 'president' THEN 1
-                WHEN LOWER(p.position_name) = 'vice president' THEN 2
-                WHEN LOWER(p.position_name) = 'senator' THEN 3
-                WHEN LOWER(p.position_name) = 'governor' THEN 4
-                WHEN LOWER(p.position_name) = 'vice governor' THEN 5
-                ELSE 99
-            END,
-            p.position_name
-    ");
-    $stmt->execute([
-        'election_id' => $election_id,
-        'institute_name' => $student_institute
-    ]);
-    $positions = $stmt->fetchAll(PDO::FETCH_ASSOC);
-}
-
-// Fetch candidates for each position
 $candidates_by_position = [];
 if ($election_id > 0) {
-    foreach ($positions as $position) {
-        $stmt = $pdo->prepare("
-            SELECT 
-                c.candidate_id,
-                CONCAT(s.first_name, ' ', IFNULL(s.middle_name, ''), ' ', s.last_name) AS full_name,
-                c.platform_text,
-                p.party_name,
-                c.photo_url,
-                s.institute_name
-            FROM candidate c
-            JOIN student s ON c.student_id = s.student_id
-            LEFT JOIN party p ON c.party_id = p.party_id
-            JOIN positions pos ON c.position_id = pos.position_id
-            WHERE c.position_id = :position_id 
-              AND c.election_id = :election_id 
-              AND c.approved = 1
-              AND (
-                    LOWER(pos.position_name) IN ('president', 'vice president')
-                 OR (LOWER(pos.position_name) IN ('senator', 'governor', 'vice governor') AND s.institute_name = :institute_name)
-              )
-            ORDER BY s.last_name, s.first_name
-        ");
-        $stmt->execute([
-            'position_id' => $position['position_id'],
-            'election_id' => $election_id,
-            'institute_name' => $student_institute
-        ]);
-        $candidates_by_position[$position['position_id']] = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    }
+    $ballotData = get_eligible_positions_and_candidates($pdo, $election_id, (string)$student_institute);
+    $positions = $ballotData['positions'];
+    $candidates_by_position = $ballotData['candidates_by_position'];
 }
 ?>
 
@@ -952,8 +761,8 @@ if ($election_id > 0) {
 <div class="header">
   <div class="header-left">
     <div class="header-logos">
-      <img src="/cpsc logo2.png" alt="CPSC Logo" class="header-logo">
-      <img src="/cpsc-csg.png" alt="CSG Logo" class="header-logo">
+      <img src="<?= e(asset_url('cpsc logo2.png')) ?>" alt="CPSC Logo" class="header-logo">
+      <img src="<?= e(asset_url('cpsc-csg.png')) ?>" alt="CSG Logo" class="header-logo">
     </div>
     <div class="header-title">
       <i class="fas fa-vote-yea"></i> My Ballot
@@ -1021,9 +830,9 @@ if ($election_id > 0) {
           <div class="mb-3">
             <div id="receiptPrint" class="receipt-print">
               <div class="receipt-header">
-                <img src="cpsc logo2.png" alt="CPSC Logo" class="receipt-logo">
+                <img src="<?= e(asset_url('cpsc logo2.png')) ?>" alt="CPSC Logo" class="receipt-logo">
                 <div class="title">Official Ballot Receipt</div>
-                <img src="cpsc-csg.png" alt="CSG Logo" class="receipt-logo">
+                <img src="<?= e(asset_url('cpsc-csg.png')) ?>" alt="CSG Logo" class="receipt-logo">
               </div>
               <div class="receipt-meta">
                 <div><strong>Election:</strong> <?= htmlspecialchars($receipt['election_name']) ?></div>
@@ -1128,6 +937,7 @@ if ($election_id > 0) {
         <form method="POST" id="ballotForm">
           <?= csrf_field() ?>
           <input type="hidden" name="election_id" value="<?= $election_id ?>">
+          <input type="hidden" name="submit_ballot" value="1">
           
           <!-- Disabled overlay for upcoming elections -->
           <?php if ($election_status == 'upcoming'): ?>
@@ -1161,7 +971,7 @@ if ($election_id > 0) {
                     <div class="candidate-card">
                       <div class="candidate-photo-container">
                         <?php if (!empty($candidate['photo_url'])): ?>
-                          <img src="<?= htmlspecialchars($candidate['photo_url']) ?>" alt="Candidate Photo" class="candidate-photo">
+                          <img src="<?= e(asset_url($candidate['photo_url'])) ?>" alt="Candidate Photo" class="candidate-photo" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                         <?php else: ?>
                           <div class="no-photo">
                             <i class="fas fa-user"></i>
@@ -1277,6 +1087,12 @@ if ($election_id > 0) {
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script>
+function escapeHtml(value) {
+  const div = document.createElement('div');
+  div.textContent = value == null ? '' : String(value);
+  return div.innerHTML;
+}
+
 // Form validation
 document.addEventListener('DOMContentLoaded', function() {
   const form = document.getElementById('ballotForm');
@@ -1313,7 +1129,7 @@ document.addEventListener('DOMContentLoaded', function() {
           if (!positionCard.querySelector('.selection-error')) {
             const errorDiv = document.createElement('div');
             errorDiv.className = 'alert alert-warning mt-2 selection-error';
-            errorDiv.innerHTML = `<i class="fas fa-exclamation-triangle me-2"></i> Please select a candidate for ${positionName}.`;
+            errorDiv.innerHTML = `<i class="fas fa-exclamation-triangle me-2"></i> Please select a candidate for ${escapeHtml(positionName)}.`;
             positionCard.appendChild(errorDiv);
           }
         }
@@ -1369,7 +1185,9 @@ document.addEventListener('DOMContentLoaded', function() {
       // Get all positions to show which ones are missing
       const allPositions = {};
       document.querySelectorAll('.position-card').forEach(positionCard => {
-        const positionId = positionCard.querySelector('input[type="radio"]').name.replace('vote[', '').replace(']', '');
+        const radio = positionCard.querySelector('input[type="radio"]');
+        if (!radio) return;
+        const positionId = radio.name.replace('vote[', '').replace(']', '');
         const positionName = positionCard.querySelector('h4').textContent;
         allPositions[positionId] = positionName;
       });
@@ -1383,10 +1201,10 @@ document.addEventListener('DOMContentLoaded', function() {
         
         previewHTML += `
           <div class="preview-selection">
-            <div class="preview-position">${positionName}</div>
+            <div class="preview-position">${escapeHtml(positionName)}</div>
             <div class="preview-candidate">
               ${selection ? 
-                `<i class="fas fa-check text-success me-2"></i>${selection.candidateName}` : 
+                `<i class="fas fa-check text-success me-2"></i>${escapeHtml(selection.candidateName)}` : 
                 `<span class="preview-empty"><i class="fas fa-times text-warning me-2"></i>No selection made</span>`
               }
             </div>

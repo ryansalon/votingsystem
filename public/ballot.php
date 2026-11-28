@@ -2,12 +2,6 @@
 require_once __DIR__ . '/../config/bootstrap.php';
 require_role(['admin', 'staff']);
 
-// Alerts helper
-function alert($type, $msg) {
-    $classes = $type === 'success' ? 'alert success' : 'alert danger';
-    echo "<div class='{$classes}'><i class='fas fa-" . ($type === 'success' ? 'check-circle' : 'exclamation-circle') . "'></i> " . htmlspecialchars($msg) . "</div>";
-}
-
 // Handle search filter
 $search = isset($_GET['search']) ? trim($_GET['search']) : '';
 $whereClause = '';
@@ -18,15 +12,17 @@ if (!empty($search)) {
     $params[':search'] = "%$search%";
 }
 
-// Pagination setup
+// Pagination setup (use `bp` when embedded in admin/staff shell whose `page` param is non-numeric)
 $limit = 10;
-$page = isset($_GET['page']) ? max(1, (int)$_GET['page']) : 1;
+$isEmbedded = isset($_GET['page']) && !is_numeric($_GET['page']);
+$page = $isEmbedded
+    ? max(1, (int)($_GET['bp'] ?? 1))
+    : max(1, (int)($_GET['bp'] ?? ($_GET['page'] ?? 1)));
 $offset = ($page - 1) * $limit;
 
-// Get total number of ballots for pagination
+// Get total number of ballots for pagination (vote secrecy: no student identity selected)
 $countSql = "SELECT COUNT(*) FROM ballot b 
              JOIN election e ON b.election_id = e.election_id 
-             JOIN student s ON b.student_id = s.student_id 
              $whereClause";
              
 $countStmt = $pdo->prepare($countSql);
@@ -34,8 +30,8 @@ if (!empty($search)) {
     $countStmt->bindValue(':search', "%$search%");
 }
 $countStmt->execute();
-$totalBallots = $countStmt->fetchColumn();
-$totalPages = ceil($totalBallots / $limit);
+$totalBallots = (int)$countStmt->fetchColumn();
+$totalPages = (int)ceil($totalBallots / $limit);
 
 // Ensure page is within valid range
 if ($page > $totalPages && $totalPages > 0) {
@@ -43,13 +39,11 @@ if ($page > $totalPages && $totalPages > 0) {
     $offset = ($page - 1) * $limit;
 }
 
-// Get ballots with pagination
+// Get anonymized ballot records with pagination (vote secrecy: student_id is never exposed)
 $sql = "SELECT b.ballot_id, b.submitted_at, b.signature_hash, 
-               e.name as election_name, e.election_id,
-               s.student_id
+               e.name AS election_name, e.election_id
         FROM ballot b 
         JOIN election e ON b.election_id = e.election_id 
-        JOIN student s ON b.student_id = s.student_id 
         $whereClause
         ORDER BY b.submitted_at DESC 
         LIMIT :limit OFFSET :offset";
@@ -63,40 +57,18 @@ $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
 $stmt->execute();
 $ballots = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-// Handle ballot details request
-$ballotDetails = null;
-if (isset($_GET['ballot_id']) && is_numeric($_GET['ballot_id'])) {
-    $ballotId = (int)$_GET['ballot_id'];
-    // Vote secrecy: only ballot metadata and a count of positions filled are exposed.
-    // Per-voter candidate choices and voter identity are never returned.
-    $detailsStmt = $pdo->prepare("SELECT b.ballot_id, b.submitted_at, 
-                                 e.name as election_name,
-                                 (SELECT COUNT(DISTINCT c.position_id)
-                                    FROM vote v
-                                    JOIN candidate c ON v.candidate_id = c.candidate_id
-                                   WHERE v.ballot_id = b.ballot_id) AS positions_filled
-                                 FROM ballot b
-                                 JOIN election e ON b.election_id = e.election_id
-                                 WHERE b.ballot_id = :ballot_id");
-    $detailsStmt->bindValue(':ballot_id', $ballotId, PDO::PARAM_INT);
-    $detailsStmt->execute();
-    $ballotDetails = $detailsStmt->fetchAll(PDO::FETCH_ASSOC);
-}
-
-// Handle export to CSV
-if (isset($_GET['export']) && $_GET['export'] == 'csv') {
-    header('Content-Type: text/csv');
+// Handle export to CSV (vote secrecy: no student_id; CSV formula injection neutralized)
+if (isset($_GET['export']) && $_GET['export'] === 'csv') {
+    header('Content-Type: text/csv; charset=UTF-8');
     header('Content-Disposition: attachment; filename="ballot_records_' . date('Y-m-d') . '.csv"');
     
     $output = fopen('php://output', 'w');
-    fputcsv($output, ['Ballot ID', 'Election Name', 'Student ID', 'Date Submitted', 'Signature Hash']);
+    fputcsv($output, ['Ballot ID', 'Election Name', 'Date Submitted', 'Signature Hash']);
     
-    $exportSql = "SELECT b.ballot_id, e.name as election_name, 
-                  s.student_id,
+    $exportSql = "SELECT b.ballot_id, e.name AS election_name, 
                   b.submitted_at, b.signature_hash
                   FROM ballot b 
                   JOIN election e ON b.election_id = e.election_id 
-                  JOIN student s ON b.student_id = s.student_id 
                   $whereClause
                   ORDER BY b.submitted_at DESC";
     
@@ -107,11 +79,22 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
     $exportStmt->execute();
     
     while ($row = $exportStmt->fetch(PDO::FETCH_ASSOC)) {
-        fputcsv($output, $row);
+        fputcsv($output, [
+            csv_safe_cell($row['ballot_id']),
+            csv_safe_cell($row['election_name']),
+            csv_safe_cell($row['submitted_at']),
+            csv_safe_cell($row['signature_hash']),
+        ]);
     }
     fclose($output);
     exit;
 }
+
+$dashboardUrl = app_url((($_SESSION['role'] ?? '') === 'admin' ? 'admin/admin_index.php' : 'staff_index.php') . '?page=home');
+$resetUrl = $isEmbedded ? '?page=ballot' : app_url('ballot.php');
+// Always hit standalone ballot.php for CSV so dashboard HTML never precedes CSV headers
+$exportUrl = app_url('ballot.php?export=csv') . (!empty($search) ? '&search=' . urlencode($search) : '');
+$pageParamPrefix = $isEmbedded ? '?page=ballot&bp=' : '?bp=';
 ?>
 
 <!DOCTYPE html>
@@ -494,105 +477,6 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
             cursor: not-allowed;
         }
 
-        /* Modal */
-        .modal-content {
-            border-radius: 16px;
-            border: none;
-            box-shadow: 0 20px 60px rgba(0,0,0,0.2);
-        }
-
-        .modal-header {
-            background: #0d9488;
-            color: white;
-            border-radius: 16px 16px 0 0;
-            padding: 24px 32px;
-            border: none;
-        }
-
-        .modal-header .modal-title {
-            font-weight: 700;
-            font-size: 20px;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .modal-header .btn-close {
-            filter: invert(1);
-            opacity: 0.8;
-        }
-
-        .modal-body {
-            padding: 32px;
-        }
-
-        .ballot-details {
-            background: #f8fafc;
-            border-radius: 12px;
-            padding: 24px;
-            margin-bottom: 24px;
-        }
-
-        .detail-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 20px;
-            margin-bottom: 24px;
-        }
-
-        .detail-item {
-            background: white;
-            padding: 20px;
-            border-radius: 10px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
-        }
-
-        .detail-item label {
-            font-size: 12px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            color: #6b7280;
-            margin-bottom: 4px;
-        }
-
-        .detail-item .value {
-            font-size: 16px;
-            font-weight: 600;
-            color: #1f2937;
-        }
-
-        .votes-table {
-            width: 100%;
-            border-collapse: collapse;
-            background: white;
-            border-radius: 10px;
-            overflow: hidden;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
-        }
-
-        .votes-table th {
-            background: #f8fafc;
-            padding: 16px;
-            text-align: left;
-            font-weight: 600;
-            color: #374151;
-            border-bottom: 2px solid #e5e7eb;
-            font-size: 13px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .votes-table td {
-            padding: 16px;
-            border-bottom: 1px solid #f3f4f6;
-            color: #4b5563;
-            font-size: 14px;
-        }
-
-        .votes-table tr:last-child td {
-            border-bottom: none;
-        }
-
         @media (max-width: 768px) {
             .page-header {
                 flex-direction: column;
@@ -644,7 +528,11 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                 Ballot Records
             </h1>
             <div class="header-actions">
-                <a href="admin_index.php?page=home" class="btn btn-secondary">
+                <a href="<?= e($exportUrl) ?>" class="btn btn-success">
+                    <i class="fas fa-file-csv"></i>
+                    Export CSV
+                </a>
+                <a href="<?= e($dashboardUrl) ?>" class="btn btn-secondary">
                     <i class="fas fa-arrow-left"></i>
                     Back to Dashboard
                 </a>
@@ -655,16 +543,19 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
         <div class="search-card">
             <h3><i class="fas fa-search"></i> Search Ballots</h3>
             <form method="GET" class="search-form">
+                <?php if ($isEmbedded): ?>
+                    <input type="hidden" name="page" value="ballot">
+                <?php endif; ?>
                 <div class="form-group">
-                    <label><i class="fas fa-filter"></i> Search by Election or Student</label>
-                    <input type="text" name="search" placeholder="Enter election name or student name..." 
+                    <label><i class="fas fa-filter"></i> Search by Election Name</label>
+                    <input type="text" name="search" placeholder="Enter election name..." 
                            value="<?php echo htmlspecialchars($search); ?>">
                 </div>
                 <button type="submit" class="btn btn-primary">
                     <i class="fas fa-search"></i>
                     Search
                 </button>
-                <a href="ballot.php" class="btn btn-secondary">
+                <a href="<?= e($resetUrl) ?>" class="btn btn-secondary">
                     <i class="fas fa-redo"></i>
                     Reset
                 </a>
@@ -693,17 +584,15 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                             <tr>
                                 <th>Ballot ID</th>
                                 <th>Election Name</th>
-                                <th>Student ID</th>
-                                <th>Date & Time Submitted</th>
+                                <th>Date &amp; Time Submitted</th>
                                 <th>Signature Hash</th>
                             </tr>
                         </thead>
                         <tbody>
                             <?php foreach ($ballots as $ballot): ?>
                                 <tr>
-                                    <td><strong>#<?php echo htmlspecialchars($ballot['ballot_id']); ?></strong></td>
+                                    <td><strong>#<?php echo htmlspecialchars((string)$ballot['ballot_id']); ?></strong></td>
                                     <td><?php echo htmlspecialchars($ballot['election_name']); ?></td>
-                                    <td><?php echo htmlspecialchars($ballot['student_id']); ?></td>
                                     <td><?php echo date('M j, Y g:i A', strtotime($ballot['submitted_at'])); ?></td>
                                     <td class="signature-hash"><?php echo htmlspecialchars($ballot['signature_hash']); ?></td>
                                 </tr>
@@ -721,7 +610,7 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                         <nav>
                             <ul class="pagination">
                                 <li class="page-item <?php echo $page <= 1 ? 'disabled' : ''; ?>">
-                                    <a class="page-link" href="?page=<?php echo $page - 1; ?><?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>">
+                                    <a class="page-link" href="<?= e($pageParamPrefix . max(1, $page - 1) . (!empty($search) ? '&search=' . urlencode($search) : '')) ?>">
                                         Previous
                                     </a>
                                 </li>
@@ -732,14 +621,14 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                                 
                                 for ($i = $startPage; $i <= $endPage; $i++): ?>
                                     <li class="page-item <?php echo $i == $page ? 'active' : ''; ?>">
-                                        <a class="page-link" href="?page=<?php echo $i; ?><?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>">
+                                        <a class="page-link" href="<?= e($pageParamPrefix . $i . (!empty($search) ? '&search=' . urlencode($search) : '')) ?>">
                                             <?php echo $i; ?>
                                         </a>
                                     </li>
                                 <?php endfor; ?>
                                 
                                 <li class="page-item <?php echo $page >= $totalPages ? 'disabled' : ''; ?>">
-                                    <a class="page-link" href="?page=<?php echo $page + 1; ?><?php echo !empty($search) ? '&search=' . urlencode($search) : ''; ?>">
+                                    <a class="page-link" href="<?= e($pageParamPrefix . min($totalPages, $page + 1) . (!empty($search) ? '&search=' . urlencode($search) : '')) ?>">
                                         Next
                                     </a>
                                 </li>
@@ -756,93 +645,8 @@ if (isset($_GET['export']) && $_GET['export'] == 'csv') {
                 </div>
             <?php endif; ?>
         </div>
-
-        <!-- Ballot Details Modal -->
-        <div class="modal fade" id="ballotModal" tabindex="-1" aria-labelledby="ballotModalLabel" aria-hidden="true">
-            <div class="modal-dialog modal-lg">
-                <div class="modal-content">
-                    <div class="modal-header">
-                        <h5 class="modal-title">
-                            <i class="fas fa-file-alt"></i>
-                            Ballot Details
-                        </h5>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                    </div>
-                    <div class="modal-body" id="ballotDetailsContent">
-                        <!-- Content will be loaded via JavaScript -->
-                    </div>
-                </div>
-            </div>
-        </div>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/js/bootstrap.bundle.min.js"></script>
-    <script>
-        function loadBallotDetails(ballotId) {
-            // Show loading indicator
-            document.getElementById('ballotDetailsContent').innerHTML = 
-                '<div class="text-center py-5"><div class="spinner-border text-primary" style="width: 3rem; height: 3rem;" role="status"></div><p class="mt-3">Loading ballot details...</p></div>';
-            
-            // Fetch ballot details via AJAX
-            fetch(`ballot.php?ballot_id=${ballotId}`)
-                .then(response => response.text())
-                .then(data => {
-                    const parser = new DOMParser();
-                    const doc = parser.parseFromString(data, 'text/html');
-                    
-                    if (doc.querySelector('.ballot-details')) {
-                        document.getElementById('ballotDetailsContent').innerHTML = 
-                            doc.querySelector('.ballot-details').innerHTML;
-                    } else {
-                        document.getElementById('ballotDetailsContent').innerHTML = 
-                            '<div class="alert alert-danger">Error loading ballot details.</div>';
-                    }
-                })
-                .catch(error => {
-                    console.error('Error:', error);
-                    document.getElementById('ballotDetailsContent').innerHTML = 
-                        '<div class="alert alert-danger">Error loading ballot details.</div>';
-                });
-        }
-        
-        // If ballot details were requested directly, show them in modal
-        <?php if (isset($_GET['ballot_id']) && !empty($ballotDetails)): ?>
-            document.addEventListener('DOMContentLoaded', function() {
-                const ballotModal = new bootstrap.Modal(document.getElementById('ballotModal'));
-                ballotModal.show();
-                
-                // Populate the modal with ballot details
-                document.getElementById('ballotDetailsContent').innerHTML = 
-                    `<?php
-                        if (!empty($ballotDetails)) {
-                            $firstBallot = $ballotDetails[0];
-                            echo '<div class="ballot-details">';
-                            echo '<div class="detail-grid">';
-                            echo '<div class="detail-item">';
-                            echo '<label>Ballot ID</label>';
-                            echo '<div class="value">#' . htmlspecialchars($firstBallot['ballot_id']) . '</div>';
-                            echo '</div>';
-                            echo '<div class="detail-item">';
-                            echo '<label>Election</label>';
-                            echo '<div class="value">' . htmlspecialchars($firstBallot['election_name']) . '</div>';
-                            echo '</div>';
-                            echo '<div class="detail-item">';
-                            echo '<label>Submitted</label>';
-                            echo '<div class="value">' . date('M j, Y g:i A', strtotime($firstBallot['submitted_at'])) . '</div>';
-                            echo '</div>';
-                            echo '</div>';
-                            
-                            // Vote secrecy: show only how many positions were filled on this ballot.
-                            echo '<h5 class="mb-3"><i class="fas fa-lock text-success"></i> Ballot Summary</h5>';
-                            echo '<p>' . (int)$firstBallot['positions_filled'] . ' positions filled.</p>';
-                            echo '<p class="text-muted">Individual candidate choices are not displayed to protect vote secrecy.</p>';
-                            echo '</div>';
-                        } else {
-                            echo '<div class="alert alert-warning">No ballot details found.</div>';
-                        }
-                    ?>`;
-            });
-        <?php endif; ?>
-    </script>
 </body>
 </html>

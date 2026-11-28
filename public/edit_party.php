@@ -1,31 +1,47 @@
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/requests.php';
 require_role(['admin', 'staff']);
+
+$current_user_role = $_SESSION['role'] ?? null;
+$current_user_id = $current_user_role === 'admin'
+    ? ($_SESSION['admin_id'] ?? null)
+    : ($_SESSION['staff_id'] ?? null);
+$partiesListUrl = app_url(($current_user_role === 'admin' ? 'admin/admin_index.php' : 'staff_index.php') . '?page=parties');
 
 // Handle Edit Party form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_party'])) {
     verify_csrf();
-    $party_id = $_POST['party_id'];
-    $name = $_POST['party_name'];
-    $acronym = $_POST['acronym'];
-    $platform_text = $_POST['platform_text'];
+    $party_id = (int)$_POST['party_id'];
+    $name = trim((string)$_POST['party_name']);
+    $acronym = trim((string)$_POST['acronym']);
+    $platform_text = trim((string)$_POST['platform_text']);
 
     try {
-        $stmt = $pdo->prepare("
-            UPDATE party 
-            SET name = :name, 
-                acronym = :acronym, 
-                platform_text = :platform_text
-            WHERE party_id = :party_id
-        ");
-        $stmt->execute([
-            'name' => $name,
-            'acronym' => $acronym,
-            'platform_text' => $platform_text,
-            'party_id' => $party_id
-        ]);
+        if ($current_user_role === 'staff') {
+            submit_pending_request($pdo, 'update', 'party', $party_id, [
+                'party_name' => $name,
+                'acronym' => $acronym,
+                'platform_text' => $platform_text,
+            ], $current_user_id);
+            echo "<div class='alert success'><i class='fas fa-clock'></i> Party update request submitted for admin approval.</div>";
+        } else {
+            $stmt = $pdo->prepare("
+                UPDATE party 
+                SET party_name = :party_name, 
+                    acronym = :acronym, 
+                    platform_text = :platform_text
+                WHERE party_id = :party_id
+            ");
+            $stmt->execute([
+                'party_name' => $name,
+                'acronym' => $acronym,
+                'platform_text' => $platform_text,
+                'party_id' => $party_id
+            ]);
 
-        echo "<div class='alert success'><i class='fas fa-check-circle'></i> Party updated successfully!</div>";
+            echo "<div class='alert success'><i class='fas fa-check-circle'></i> Party updated successfully!</div>";
+        }
     } catch (PDOException $e) {
         error_log('edit_party.php: ' . $e->getMessage());
         if ($e->getCode() == 23000) {
@@ -39,9 +55,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['edit_party'])) {
 // Get party data for editing
 $party = null;
 if (isset($_GET['id'])) {
-    $party_id = $_GET['id'];
+    $party_id = (int)$_GET['id'];
     $stmt = $pdo->prepare("
-        SELECT party_id, name, acronym, platform_text
+        SELECT party_id, party_name, acronym, platform_text
         FROM party 
         WHERE party_id = ?
     ");
@@ -51,7 +67,7 @@ if (isset($_GET['id'])) {
 
 // Redirect if no party found
 if (!$party) {
-    header('Location: admin_index.php?page=parties&error=not_found');
+    header('Location: ' . $partiesListUrl . '&error=not_found');
     exit();
 }
 ?>
@@ -388,7 +404,7 @@ if (!$party) {
     <div class="container">
         <div class="page-header">
             <h1><i class="fas fa-edit"></i> Edit Party</h1>
-            <a href="admin_index.php?page=parties" class="back-btn">
+            <a href="<?= e($partiesListUrl) ?>" class="back-btn">
                 <i class="fas fa-arrow-left"></i> Back to Parties
             </a>
         </div>
@@ -397,7 +413,7 @@ if (!$party) {
             <?= csrf_field() ?>
             <h2><i class="fas fa-edit"></i> Edit Party Information</h2>
             
-            <input type="hidden" name="party_id" value="<?= $party['party_id'] ?>">
+            <input type="hidden" name="party_id" value="<?= (int)$party['party_id'] ?>">
 
             <!-- Party Info Preview -->
             <div class="info-preview">
@@ -405,11 +421,11 @@ if (!$party) {
                 <div class="preview-grid">
                     <div class="preview-item">
                         <i class="fas fa-hashtag"></i>
-                        <span><strong>Party ID:</strong> #<?= htmlspecialchars($party['party_id']) ?></span>
+                        <span><strong>Party ID:</strong> #<?= htmlspecialchars((string)$party['party_id']) ?></span>
                     </div>
                     <div class="preview-item">
                         <i class="fas fa-flag"></i>
-                        <span><strong>Current Name:</strong> <?= htmlspecialchars($party['name']) ?></span>
+                        <span><strong>Current Name:</strong> <?= htmlspecialchars($party['party_name']) ?></span>
                     </div>
                     <div class="preview-item">
                         <i class="fas fa-font"></i>
@@ -427,7 +443,7 @@ if (!$party) {
                 <div class="form-group">
                     <label><i class="fas fa-flag"></i> Party Name</label>
                     <input type="text" name="party_name" placeholder="Enter party name" 
-                           value="<?= htmlspecialchars($party['name']) ?>" required>
+                           value="<?= htmlspecialchars($party['party_name']) ?>" required>
                 </div>
 
                 <div class="form-group">
@@ -450,7 +466,7 @@ if (!$party) {
                     <i class="fas fa-save"></i>
                     Update Party
                 </button>
-                <a href="admin_index.php?page=parties" class="cancel-btn">
+                <a href="<?= e($partiesListUrl) ?>" class="cancel-btn">
                     <i class="fas fa-times"></i>
                     Cancel
                 </a>

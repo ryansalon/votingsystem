@@ -1,5 +1,7 @@
 # Environment / secrets
 config/.env
+config/.hmac_secret
+config/.rate_limits/
 
 # Generated files containing student PII - never commit
 registry_docs/
@@ -7,6 +9,10 @@ registry_docs/
 # User-uploaded content
 public/uploads/*
 !public/uploads/.htaccess
+!public/uploads/default.png
+
+# Knowledge graph build outputs
+graphify-out/
 
 # Logs
 *.log
@@ -14,3 +20,5 @@ public/uploads/*
 # OS junk
 Thumbs.db
 .DS_Store
+
+.impeccable/

@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/requests.php';
 require_role(['admin', 'staff']);
 
 // Determine user role
@@ -11,16 +12,7 @@ if ($current_user_role === 'admin' && isset($_SESSION['admin_id'])) {
     $current_user_id = $_SESSION['staff_id'];
 }
 
-function submitPendingRequest(PDO $pdo, $action, $table, $targetId, array $data, $userId) {
-    $stmt = $pdo->prepare("INSERT INTO pending_requests (action_type, target_table, target_id, request_data, requested_by, status, created_at) VALUES (:action_type, :target_table, :target_id, :request_data, :requested_by, 'pending', NOW())");
-    $stmt->execute([
-        'action_type' => $action,
-        'target_table' => $table,
-        'target_id' => $targetId,
-        'request_data' => json_encode($data),
-        'requested_by' => $userId
-    ]);
-}
+$dashboardUrl = app_url(($current_user_role === 'admin' ? 'admin/admin_index.php' : 'staff_index.php') . '?page=home');
 
 // Initialize variables
 $editing_candidate = null;
@@ -49,10 +41,41 @@ usort($positions, function ($a, $b) use ($order_map) {
 $parties = $pdo->query("SELECT party_id, party_name FROM party ORDER BY party_name")->fetchAll();
 $elections = $pdo->query("SELECT election_id, name, start_at, end_at, school_year FROM election ORDER BY start_at DESC")->fetchAll();
 
-$defaultPhoto = '/uploads/default.png';
+$defaultPhoto = 'uploads/default.png';
+
+// Handle POST Delete or Toggle Approval before candidate form submission
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_candidate_id'])) {
+    verify_csrf();
+    $delId = (int)$_POST['delete_candidate_id'];
+    if ($current_user_role === 'staff') {
+        submit_pending_request($pdo, 'delete', 'candidate', $delId, [], $current_user_id);
+        echo "<script>alert('Candidate deletion request submitted for admin approval.'); window.location='?page=candidates';</script>";
+        exit;
+    } else {
+        $stmt = $pdo->prepare("DELETE FROM candidate WHERE candidate_id=?");
+        $stmt->execute([$delId]);
+        echo "<script>alert('Candidate deleted successfully!'); window.location='?page=candidates';</script>";
+        exit;
+    }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['toggle_approval_id'])) {
+    verify_csrf();
+    $toggleId = (int)$_POST['toggle_approval_id'];
+    if ($current_user_role === 'staff') {
+        submit_pending_request($pdo, 'update', 'candidate', $toggleId, ['toggle_approval' => true], $current_user_id);
+        echo "<script>alert('Approval toggle request submitted for admin approval.'); window.location='?page=candidates';</script>";
+        exit;
+    } else {
+        $stmt = $pdo->prepare("UPDATE candidate SET approved = CASE WHEN approved = 1 THEN 0 ELSE 1 END WHERE candidate_id = ?");
+        $stmt->execute([$toggleId]);
+        echo "<script>window.location='?page=candidates';</script>";
+        exit;
+    }
+}
 
 // 🔹 Handle Promote or Edit Candidate
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['promote']) || isset($_POST['edit_candidate']))) {
     verify_csrf();
     $student_id = $_POST['student_id'];
     $position_id = $_POST['position_id'];
@@ -184,8 +207,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $targetFilePath = $targetDir . $fileName;
 
             if (move_uploaded_file($_FILES['photo']['tmp_name'], $targetFilePath)) {
-                // ✅ Use web-accessible URL path
-                $photo_url = '/uploads/' . $fileName;
+                // Store relative path; asset_url() resolves base path for all directories
+                $photo_url = 'uploads/' . $fileName;
             } else {
                 echo "<script>alert('Failed to move uploaded file. Check folder permissions.'); window.history.back();</script>";
                 exit;
@@ -203,7 +226,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'photo_url' => $photo_url,
                     'approved' => $approved
                 ];
-                submitPendingRequest($pdo, 'create', 'candidate', null, $data, $current_user_id);
+                submit_pending_request($pdo, 'create', 'candidate', null, $data, $current_user_id);
                 echo "<script>alert('Candidate promotion request submitted for admin approval.'); window.location='?page=candidates';</script>";
                 exit;
             } else {
@@ -227,7 +250,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'photo_url' => $photo_url,
                     'approved' => $approved
                 ];
-                submitPendingRequest($pdo, 'update', 'candidate', $candidate_id, $data, $current_user_id);
+                submit_pending_request($pdo, 'update', 'candidate', $candidate_id, $data, $current_user_id);
                 echo "<script>alert('Candidate update request submitted for admin approval.'); window.location='?page=candidates';</script>";
                 exit;
             } else {
@@ -246,37 +269,6 @@ if (isset($_GET['edit'])) {
     $stmt = $pdo->prepare("SELECT * FROM candidate WHERE candidate_id=?");
     $stmt->execute([$_GET['edit']]);
     $editing_candidate = $stmt->fetch();
-}
-
-// Delete handler
-if (isset($_GET['delete'])) {
-    verify_csrf();
-    if ($current_user_role === 'staff') {
-        submitPendingRequest($pdo, 'delete', 'candidate', $_GET['delete'], [], $current_user_id);
-        echo "<script>alert('Candidate deletion request submitted for admin approval.'); window.location='?page=candidates';</script>";
-        exit;
-    } else {
-        $stmt = $pdo->prepare("DELETE FROM candidate WHERE candidate_id=?");
-        $stmt->execute([$_GET['delete']]);
-        echo "<script>alert('Candidate deleted successfully!'); window.location='?page=candidates';</script>";
-        exit;
-    }
-}
-
-// Toggle approval
-if (isset($_GET['toggle_approval'])) {
-    verify_csrf();
-    $id = $_GET['toggle_approval'];
-    if ($current_user_role === 'staff') {
-        submitPendingRequest($pdo, 'update', 'candidate', $id, ['toggle_approval' => true], $current_user_id);
-        echo "<script>alert('Approval toggle request submitted for admin approval.'); window.location='?page=candidates';</script>";
-        exit;
-    } else {
-        $stmt = $pdo->prepare("UPDATE candidate SET approved = IF(approved = 1, 0, 1) WHERE candidate_id = ?");
-        $stmt->execute([(int)$id]);
-        echo "<script>window.location='?page=candidates';</script>";
-        exit;
-    }
 }
 // Fetch all candidates with school year information
 $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name, s.school_year as student_school_year,
@@ -853,7 +845,7 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
 <div class="container">
     <div class="page-header">
         <h1><i class="fas fa-user-tie"></i> Candidate Management</h1>
-        <a href="admin_index.php?page=home" class="back-btn">
+        <a href="<?= e($dashboardUrl) ?>" class="back-btn">
             <i class="fas fa-arrow-left"></i> Back to Dashboard
         </a>
     </div>
@@ -892,7 +884,7 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
                 <input type="hidden" name="current_photo" value="<?= $editing_candidate['photo_url'] ?>">
 
                 <div class="current-photo">
-                    <img src="<?= htmlspecialchars($editing_candidate['photo_url'] ?: '../uploads/default.png') ?>" alt="Current Photo">
+                    <img src="<?= e(asset_url($editing_candidate['photo_url'] ?: 'uploads/default.png')) ?>" alt="Current Photo" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                     <p>Current Photo</p>
                 </div>
             <?php endif; ?>
@@ -1019,11 +1011,11 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
             <?php else: ?>
                 <?php foreach ($candidates as $c): ?>
                     <?php 
-                    $photo_path = $c['photo_url'] ?: '../uploads/default.png';
+                    $photo_path = asset_url($c['photo_url'] ?: 'uploads/default.png');
                     $school_year_match = $c['student_school_year'] === $c['election_school_year'];
                     ?>
                     <div class="candidate-item">
-                        <img class="cand-photo" src="<?= htmlspecialchars($photo_path) ?>" alt="Candidate Photo" onerror="this.src='../uploads/default.png'">
+                        <img class="cand-photo" src="<?= e($photo_path) ?>" alt="Candidate Photo" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                         <div class="cand-info">
                             <h4>
                                 <?= htmlspecialchars($c['last_name'] . ", " . $c['first_name']) ?>
@@ -1049,19 +1041,25 @@ $candidates = $pdo->query("SELECT c.*, s.first_name, s.middle_name, s.last_name,
                             </p>
                             <p><?= nl2br(htmlspecialchars($c['platform_text'])) ?></p>
                         </div>
-                        <a href="?page=candidates&toggle_approval=<?= $c['candidate_id'] ?>&csrf_token=<?= csrf_token() ?>" class="badge <?= $c['approved'] ? 'approved' : 'pending' ?>">
-                            <i class="fas fa-<?= $c['approved'] ? 'check-circle' : 'clock' ?>"></i>
-                            <?= $c['approved'] ? 'Approved' : 'Pending' ?>
-                        </a>
+                        <form method="POST" style="display:inline;">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="toggle_approval_id" value="<?= (int)$c['candidate_id'] ?>">
+                            <button type="submit" class="badge <?= $c['approved'] ? 'approved' : 'pending' ?>" style="border:none; cursor:pointer;">
+                                <i class="fas fa-<?= $c['approved'] ? 'check-circle' : 'clock' ?>"></i>
+                                <?= $c['approved'] ? 'Approved' : 'Pending' ?>
+                            </button>
+                        </form>
                         <div class="action-buttons">
-                            <a href="?page=candidates&edit=<?= $c['candidate_id'] ?>" class="action-btn edit">
+                            <a href="?page=candidates&edit=<?= (int)$c['candidate_id'] ?>" class="action-btn edit">
                                 <i class="fas fa-edit"></i> Edit
                             </a>
-                            <a href="?page=candidates&delete=<?= $c['candidate_id'] ?>&csrf_token=<?= csrf_token() ?>" 
-                            onclick="return confirm('Are you sure you want to delete this candidate?')" 
-                            class="action-btn delete">
-                                <i class="fas fa-trash"></i> Delete
-                            </a>
+                            <form method="POST" style="display:inline;" onsubmit="return confirm('Are you sure you want to delete this candidate?');">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="delete_candidate_id" value="<?= (int)$c['candidate_id'] ?>">
+                                <button type="submit" class="action-btn delete" style="border:none; cursor:pointer;">
+                                    <i class="fas fa-trash"></i> Delete
+                                </button>
+                            </form>
                         </div>
                     </div>
                 <?php endforeach; ?>

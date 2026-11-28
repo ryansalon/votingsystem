@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/tally.php';
 
 // Ensure only students can view this page
 require_student();
@@ -48,110 +49,17 @@ if ($election_id > 0) {
     $selected_election = $stmt->fetch(PDO::FETCH_ASSOC);
 }
 
-// Helper to normalize photo URLs
-function studentResultPhotoUrl($photo_url) {
-    if (empty($photo_url)) {
-        return '/uploads/default.png';
-    }
-    $trimmed = ltrim($photo_url);
-    if (stripos($trimmed, 'http://') === 0 || stripos($trimmed, 'https://') === 0 || strpos($trimmed, '//') === 0) {
-        return $trimmed;
-    }
-    return '/' . ltrim($trimmed, '/');
-}
-
 $vote_tally = [];
 $winners = [];
 $total_ballots = 0;
 $voter_turnout = 0;
 
 if ($selected_election) {
-    // Total ballots and turnout
-    $stmt = $pdo->prepare("SELECT COUNT(DISTINCT ballot_id) FROM ballot WHERE election_id = ?");
-    $stmt->execute([$election_id]);
-    $total_ballots = (int) $stmt->fetchColumn();
-
-    $total_students = (int) $pdo->query("SELECT COUNT(*) FROM student")->fetchColumn();
-    $voter_turnout = $total_students > 0 ? round(($total_ballots / $total_students) * 100, 2) : 0;
-
-    // Votes grouped by position and candidate
-    $stmt = $pdo->prepare("
-        SELECT 
-            p.position_id,
-            p.position_name,
-            c.candidate_id,
-            CONCAT(s.first_name, ' ', COALESCE(s.middle_name, ''), ' ', s.last_name) AS candidate_name,
-            s.year_level,
-            s.program_name,
-            pt.party_name,
-            c.photo_url,
-            COUNT(v.vote_id) AS vote_count
-        FROM positions p
-        LEFT JOIN candidate c ON p.position_id = c.position_id AND c.election_id = ? AND c.approved = 1
-        LEFT JOIN student s ON c.student_id = s.student_id
-        LEFT JOIN party pt ON c.party_id = pt.party_id
-        LEFT JOIN vote v ON c.candidate_id = v.candidate_id 
-            AND v.ballot_id IN (SELECT ballot_id FROM ballot WHERE election_id = ?)
-        WHERE p.position_id IN (SELECT DISTINCT position_id FROM candidate WHERE election_id = ?)
-        GROUP BY p.position_id, c.candidate_id
-        ORDER BY 
-            CASE 
-                WHEN LOWER(p.position_name) = 'president' THEN 1
-                WHEN LOWER(p.position_name) = 'vice president' THEN 2
-                WHEN LOWER(p.position_name) = 'senator' THEN 3
-                ELSE 99
-            END,
-            p.position_name,
-            vote_count DESC
-    ");
-    $stmt->execute([$election_id, $election_id, $election_id]);
-    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    foreach ($rows as $row) {
-        $position_id = (int) $row['position_id'];
-        if (!isset($vote_tally[$position_id])) {
-            $vote_tally[$position_id] = [
-                'position_name' => $row['position_name'],
-                'total_votes' => 0,
-                'candidates' => []
-            ];
-        }
-
-        if (!empty($row['candidate_id'])) {
-            $vote_tally[$position_id]['candidates'][] = [
-                'candidate_id' => (int) $row['candidate_id'],
-                'candidate_name' => $row['candidate_name'],
-                'year_level' => $row['year_level'],
-                'program_name' => $row['program_name'],
-                'party_name' => $row['party_name'],
-                'photo_url' => $row['photo_url'],
-                'vote_count' => (int) $row['vote_count'],
-                'percentage' => 0
-            ];
-            $vote_tally[$position_id]['total_votes'] += (int) $row['vote_count'];
-        }
-    }
-
-    // Calculate percentages and determine winners
-    foreach ($vote_tally as $position_id => $position_data) {
-        $position_total = $position_data['total_votes'];
-        $candidates = $position_data['candidates'];
-
-        foreach ($candidates as $index => $candidate) {
-            $percentage = $position_total > 0 ? round(($candidate['vote_count'] / $position_total) * 100, 2) : 0;
-            $vote_tally[$position_id]['candidates'][$index]['percentage'] = $percentage;
-        }
-
-        if (!empty($candidates)) {
-            $max_votes = max(array_column($candidates, 'vote_count'));
-            $winners[$position_id] = [
-                'position_name' => $position_data['position_name'],
-                'winners' => array_values(array_filter($vote_tally[$position_id]['candidates'], function ($c) use ($max_votes) {
-                    return $c['vote_count'] === $max_votes;
-                }))
-            ];
-        }
-    }
+    $tallyData = get_election_tally($pdo, (int)$election_id);
+    $total_ballots = $tallyData['total_votes'];
+    $voter_turnout = $tallyData['voter_turnout'];
+    $vote_tally = $tallyData['vote_tally'];
+    $winners = $tallyData['winners'];
 }
 ?>
 
@@ -163,15 +71,6 @@ if ($selected_election) {
     <title>Results - Electronic Voting System</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
-        :root {
-            --primary: #2563eb;
-            --secondary: #0ea5e9;
-            --success: #16a34a;
-            --warning: #f59e0b;
-            --info: #3b82f6;
-            --light: #f8fafc;
-            --dark: #0f172a;
-        }
         :root {
             --primary: #2563eb;
             --secondary: #0ea5e9;
@@ -474,8 +373,8 @@ if ($selected_election) {
 <div class="header">
   <div class="header-left">
     <div class="header-logos">
-      <img src="/cpsc logo2.png" alt="CPSC Logo" class="header-logo">
-      <img src="/cpsc-csg.png" alt="CSG Logo" class="header-logo">
+      <img src="<?= e(asset_url('cpsc logo2.png')) ?>" alt="CPSC Logo" class="header-logo">
+      <img src="<?= e(asset_url('cpsc-csg.png')) ?>" alt="CSG Logo" class="header-logo">
     </div>
     <div class="header-title">
       <i class="fas fa-trophy"></i> Results &amp; Tally
@@ -483,7 +382,7 @@ if ($selected_election) {
   </div>
   <div class="header-info">
     <i class="fas fa-user-graduate me-1"></i><?= htmlspecialchars($student_name) ?>
-    <a class="view-live-btn" href="vote_tally.php<?= $election_id ? '?election_id=' . $election_id : '' ?>" style="margin-left:12px; font-weight:600;">
+    <a class="view-live-btn" href="student_tally.php<?= $election_id ? '?election_id=' . (int)$election_id : '' ?>" style="margin-left:12px; font-weight:600; color:#93c5fd; text-decoration:none;">
       <i class="fas fa-chart-line"></i> View Live Tally
     </a>
   </div>
@@ -560,13 +459,13 @@ if ($selected_election) {
               foreach ($name_parts as $part) {
                   $initials .= strtoupper(substr(trim($part), 0, 1));
               }
-              $photo = studentResultPhotoUrl($winner['photo_url'] ?? '');
+              $photo = asset_url($winner['photo_url'] ?? 'uploads/default.png');
             ?>
               <div class="winner-card">
                 <div class="winner-header">
                   <div class="winner-avatar">
                     <?php if (!empty($winner['photo_url'])): ?>
-                      <img src="<?= htmlspecialchars($photo) ?>" alt="Candidate Photo" onerror="this.src='/uploads/default.png'">
+                      <img src="<?= e($photo) ?>" alt="Candidate Photo" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                     <?php else: ?>
                       <?= htmlspecialchars($initials) ?>
                     <?php endif; ?>

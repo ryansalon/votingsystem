@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 require_once __DIR__ . '/../../config/bootstrap.php';
 
 require_role(['admin']);
@@ -10,15 +10,14 @@ $admin_username = $_SESSION["admin_username"] ?? "Administrator";
 $total_students     = $pdo->query("SELECT COUNT(*) FROM student")->fetchColumn();
 $total_candidates   = $pdo->query("SELECT COUNT(*) FROM candidate")->fetchColumn();
 $total_positions    = $pdo->query("SELECT COUNT(*) FROM positions")->fetchColumn();
-$active_elections   = $pdo->query("SELECT COUNT(*) FROM election WHERE status='active'")->fetchColumn();
+$active_elections   = $pdo->query("SELECT COUNT(*) FROM election WHERE start_at <= NOW() AND end_at >= NOW()")->fetchColumn();
 $total_institutions = $pdo->query("SELECT COUNT(*) FROM institute")->fetchColumn();
 $total_parties      = $pdo->query("SELECT COUNT(*) FROM party")->fetchColumn();
 $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
 
-// Notifications removed from UI
-$pending_requests_count = 0;
+$pending_requests_count = (int)$pdo->query("SELECT COUNT(*) FROM pending_requests WHERE LOWER(status) = 'pending'")->fetchColumn();
 
-// Fetch approval history from pending_requests table - FIXED QUERY
+// Fetch approval history from pending_requests joined against the real `user` table
 try {
     $approval_history = $pdo->query("
         SELECT 
@@ -31,8 +30,8 @@ try {
                 ELSE 'warning'
             END as status_type
         FROM pending_requests pr
-        LEFT JOIN staff s ON pr.requested_by = s.staff_id
-        LEFT JOIN admin a ON pr.approved_by = a.admin_id
+        LEFT JOIN user s ON pr.requested_by = s.user_id
+        LEFT JOIN user a ON pr.approved_by = a.user_id
         WHERE pr.status IN ('approved', 'rejected')
         ORDER BY pr.approved_at DESC
         LIMIT 10
@@ -41,11 +40,6 @@ try {
     error_log("Approval history query error: " . $e->getMessage());
     $approval_history = [];
 }
-
-// ✅ FIXED: Fetch unread notifications for admin - CORRECTED QUERY
-// Notifications removed from UI
-$notifications = [];
-$unread_notifications_count = 0;
 
 // Fetch recent students (last 5) - using correct column names
 try {
@@ -565,53 +559,6 @@ if (count($recent_winners) > 0) {
       font-size: 12px;
       color: #94a3b8;
     }
-
-    .notification-message {
-      color: #64748b;
-      font-size: 13px;
-      margin-bottom: 4px;
-    }
-
-    .notification-time {
-      color: #94a3b8;
-      font-size: 11px;
-    }
-
-    .notification-empty {
-      padding: 40px 20px;
-      text-align: center;
-      color: #94a3b8;
-    }
-
-    .notification-empty i {
-      font-size: 32px;
-      margin-bottom: 8px;
-      opacity: 0.5;
-    }
-
-    .notification-empty p {
-      margin: 0;
-      font-size: 14px;
-    }
-
-    .notifications-footer {
-      padding: 16px 20px;
-      border-top: 1px solid #e2e8f0;
-      text-align: center;
-    }
-
-    .view-all-btn {
-      color: #3b82f6;
-      text-decoration: none;
-      font-weight: 600;
-      font-size: 14px;
-      transition: color 0.2s ease;
-    }
-
-    .view-all-btn:hover {
-      color: #2563eb;
-    }
-
 
     .view-all-btn {
       color: #3b82f6;
@@ -1497,7 +1444,7 @@ if (count($recent_winners) > 0) {
         <i class="fas fa-medal"></i>
         <span>Positions</span>
       </a>
-      <a href="?page=parties" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'party') ? 'active' : '' ?>">
+      <a href="?page=parties" class="nav-item <?= (isset($_GET['page']) && $_GET['page'] === 'parties') ? 'active' : '' ?>">
         <i class="fas fa-flag"></i>
         <span>Parties</span>
       </a>
@@ -1546,7 +1493,7 @@ if (count($recent_winners) > 0) {
     </div>
     <div class="header-title">
       <div class="header-logos">
-        <img src="../cpsc-csg.png" alt="CPSC CSG Logo" class="header-logo">
+        <img src="<?= e(asset_url('cpsc-csg.png')) ?>" alt="CPSC CSG Logo" class="header-logo">
       </div>
       <span>Electronic Voting System For CPSC Student Council</span>
     </div>
@@ -1568,6 +1515,7 @@ if (count($recent_winners) > 0) {
     $page = $_GET['page'] ?? 'home';
     switch($page) {
       case "students": include("../students.php"); break;
+      case "edit_student": include("edit_student.php"); break;
       case "candidates": include("../candidate.php"); break;
       case "elections": include("../election.php"); break;
       case "positions": include("../positions.php"); break;
@@ -2009,7 +1957,7 @@ if (count($recent_winners) > 0) {
                           <small><?= htmlspecialchars($winner['position_name']) ?></small>
                         </div>
                         <?php if ($winner['party_name']): ?>
-                          <span class="party-badge-sm"><?= $winner['party_name'] ?></span>
+                          <span class="party-badge-sm"><?= e($winner['party_name']) ?></span>
                         <?php endif; ?>
                       </div>
                     <?php endforeach; ?>
@@ -2053,45 +2001,6 @@ if (count($recent_winners) > 0) {
     if (timeElement) {
       timeElement.textContent = now.toLocaleDateString('en-US', options);
     }
-  }
-
-  // ✅ FIXED: Notification toggle with proper event handling
-  function toggleNotifications() {
-    const dropdown = document.getElementById('notificationsDropdown');
-    if (dropdown) {
-      dropdown.classList.toggle('show');
-    }
-  }
-
-  // ✅ FIXED: Close notifications when clicking outside
-  document.addEventListener('click', function(event) {
-    const dropdown = document.getElementById('notificationsDropdown');
-    const bell = document.querySelector('.notification-bell');
-    
-    if (dropdown && bell && !dropdown.contains(event.target) && !bell.contains(event.target)) {
-      dropdown.classList.remove('show');
-    }
-  });
-
-  // ✅ NEW: Mark notification as read
-  function markNotificationAsRead(notificationId) {
-    // You can implement AJAX call to mark notification as read
-    fetch('mark_notification_read.php?id=' + notificationId)
-      .then(response => response.json())
-      .then(data => {
-        if (data.success) {
-          // Remove the notification from UI or update badge
-          location.reload(); // Simple reload for demo
-        }
-      })
-      .catch(error => console.error('Error:', error));
-  }
-
-  // View request details
-  function viewRequestDetails(requestId) {
-    // You can implement a modal or redirect to details page
-    alert('Viewing details for request ID: ' + requestId);
-    // Example: window.location.href = `request_details.php?id=${requestId}`;
   }
 
   // Initialize time and mobile behavior

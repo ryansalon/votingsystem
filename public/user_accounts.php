@@ -36,17 +36,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_user'])) {
     }
 }
 
-// Handle Delete
-if (isset($_GET['delete'])) {
+// Handle Delete (POST-only with CSRF; protect against deleting self or last remaining admin)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_user_id'])) {
     verify_csrf();
-    $id = $_GET['delete'];
-    try {
-        $stmt = $pdo->prepare("DELETE FROM user WHERE user_id = :id");
-        $stmt->execute(['id' => $id]);
-        echo "<div class='alert success'><i class='fas fa-trash'></i> User account deleted successfully!</div>";
-    } catch (PDOException $e) {
-        error_log("Delete user error: " . $e->getMessage());
-        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
+    $id = (int)$_POST['delete_user_id'];
+    $currentAdminId = (int)($_SESSION['admin_id'] ?? 0);
+    if ($id === $currentAdminId) {
+        echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> You cannot delete your own account while logged in.</div>";
+    } else {
+        try {
+            $targetStmt = $pdo->prepare("SELECT role FROM user WHERE user_id = :id");
+            $targetStmt->execute(['id' => $id]);
+            $targetRole = $targetStmt->fetchColumn();
+            if ($targetRole === 'admin') {
+                $adminCount = (int)$pdo->query("SELECT COUNT(*) FROM user WHERE role = 'admin'")->fetchColumn();
+                if ($adminCount <= 1) {
+                    echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Cannot delete the last remaining administrator account.</div>";
+                    $id = 0;
+                }
+            }
+            if ($id > 0) {
+                $stmt = $pdo->prepare("DELETE FROM user WHERE user_id = :id");
+                $stmt->execute(['id' => $id]);
+                echo "<div class='alert success'><i class='fas fa-trash'></i> User account deleted successfully!</div>";
+            }
+        } catch (PDOException $e) {
+            error_log("Delete user error: " . $e->getMessage());
+            echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> An error occurred. Please try again.</div>";
+        }
     }
 }
 
@@ -59,24 +76,13 @@ $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
 // Count users by role
 $total_users = count($users);
 $admin_count = 0;
-$moderator_count = 0;
 $staff_count = 0;
-$user_count = 0;
 
 foreach ($users as $user) {
-    switch ($user['role']) {
-        case 'admin':
-            $admin_count++;
-            break;
-        case 'moderator':
-            $moderator_count++;
-            break;
-        case 'staff':
-            $staff_count++;
-            break;
-        case 'user':
-            $user_count++;
-            break;
+    if ($user['role'] === 'admin') {
+        $admin_count++;
+    } elseif ($user['role'] === 'staff') {
+        $staff_count++;
     }
 }
 ?>
@@ -638,7 +644,7 @@ foreach ($users as $user) {
     <div class="container">
         <div class="page-header">
             <h1><i class="fas fa-users"></i> User Account Management</h1>
-            <a href="admin_index.php?page=home" class="back-btn">
+            <a href="<?= e(app_url('admin/admin_index.php?page=home')) ?>" class="back-btn">
                 <i class="fas fa-arrow-left"></i> Back to Dashboard
             </a>
         </div>
@@ -672,15 +678,6 @@ foreach ($users as $user) {
                     <p>Staff Members</p>
                 </div>
             </div>
-            <div class="stat-card">
-                <div class="stat-icon user">
-                    <i class="fas fa-user"></i>
-                </div>
-                <div class="stat-content">
-                    <h3><?= $user_count + $moderator_count ?></h3>
-                    <p>Other Users</p>
-                </div>
-            </div>
         </div>
 
         <!-- Add User Form -->
@@ -712,8 +709,6 @@ foreach ($users as $user) {
                     <select name="role" required>
                         <option value="staff">Staff</option>
                         <option value="admin">Admin</option>
-                        <option value="moderator">Moderator</option>
-                        <option value="user">User</option>
                     </select>
                 </div>
             </div>
@@ -764,14 +759,18 @@ foreach ($users as $user) {
                                 </div>
                             </div>
                             <div class="user-actions">
-                                <a href="edit_user.php?id=<?= urlencode($user['user_id']) ?>" class="action-btn edit">
+                                <a href="<?= e(app_url('edit_user.php?id=' . urlencode((string)$user['user_id']))) ?>" class="action-btn edit">
                                     <i class="fas fa-edit"></i> Edit
                                 </a>
-                                <a href="?page=users&delete=<?= urlencode($user['user_id']) ?>&csrf_token=<?= csrf_token() ?>" 
-                                   onclick="return confirm('Are you sure you want to delete this user account? This action cannot be undone.')" 
-                                   class="action-btn delete">
-                                    <i class="fas fa-trash"></i> Delete
-                                </a>
+                                <?php if ((int)$user['user_id'] !== (int)($_SESSION['admin_id'] ?? 0)): ?>
+                                    <form method="POST" style="display:inline; flex:1;" onsubmit="return confirm('Are you sure you want to delete this user account? This action cannot be undone.');">
+                                        <?= csrf_field() ?>
+                                        <input type="hidden" name="delete_user_id" value="<?= (int)$user['user_id'] ?>">
+                                        <button type="submit" class="action-btn delete" style="width:100%;">
+                                            <i class="fas fa-trash"></i> Delete
+                                        </button>
+                                    </form>
+                                <?php endif; ?>
                             </div>
                         </div>
                     <?php endforeach; ?>

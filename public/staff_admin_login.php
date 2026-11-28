@@ -8,9 +8,13 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $username = trim($_POST["username"] ?? '');
     $password = trim($_POST["password"] ?? '');
     $login_type = trim($_POST["login_type"] ?? ''); // 'admin' or 'staff'
+    $rl_key = 'user|' . strtolower($username) . '|' . ($_SERVER['REMOTE_ADDR'] ?? 'local');
+    $lock_wait = login_rate_limit_check($rl_key, 5, 600);
 
-    // Whitelist login_type before querying
-    if (!in_array($login_type, ['admin', 'staff'], true)) {
+    if ($lock_wait !== null) {
+        $mins = max(1, (int)ceil($lock_wait / 60));
+        $error = "Too many failed login attempts. Please try again in {$mins} minute(s).";
+    } elseif (!in_array($login_type, ['admin', 'staff'], true)) {
         $error = "Invalid login type selected.";
     } elseif ($username && $password) {
         $sql = "SELECT * FROM user WHERE username = ? AND role = ?";
@@ -18,27 +22,25 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         $stmt->execute([$username, $login_type]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if ($user) {
-            if (password_verify($password, $user["password_hash"])) {
-                if ($login_type === "admin") {
-                    $_SESSION["admin_id"] = $user["user_id"];
-                    $_SESSION["admin_username"] = $user["username"];
-                    $_SESSION["role"] = $user["role"];
-                    login_session_regenerate();
-                    header("Location: admin/admin_index.php");
-                    exit;
-                } else {
-                    $_SESSION["staff_id"] = $user["user_id"];
-                    $_SESSION["staff_username"] = $user["username"];
-                    $_SESSION["role"] = $user["role"];
-                    login_session_regenerate();
-                    header("Location: staff_index.php"); // Already in public folder
-                    exit;
-                }
+        if ($user && password_verify($password, $user["password_hash"])) {
+            login_rate_limit_record($rl_key, true);
+            if ($login_type === "admin") {
+                $_SESSION["admin_id"] = $user["user_id"];
+                $_SESSION["admin_username"] = $user["username"];
+                $_SESSION["role"] = $user["role"];
+                login_session_regenerate();
+                header("Location: admin/admin_index.php");
+                exit;
             } else {
-                $error = "Invalid username or password.";
+                $_SESSION["staff_id"] = $user["user_id"];
+                $_SESSION["staff_username"] = $user["username"];
+                $_SESSION["role"] = $user["role"];
+                login_session_regenerate();
+                header("Location: staff_index.php");
+                exit;
             }
         } else {
+            login_rate_limit_record($rl_key, false);
             $error = "Invalid username or password.";
         }
     } else {
@@ -339,7 +341,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         <input type="checkbox" id="showPassword" class="rounded bg-gray-700 border-gray-600 text-amber-500 focus:ring-amber-500 mr-2">
                         <span>Show Password</span>
                     </label>
-                    <a href="forgot_password_admin.php" class="text-amber-400 hover:text-amber-300 font-medium transition-colors">Forgot Password?</a>
+                    <a href="forgot_password.php?role=staff" class="text-amber-400 hover:text-amber-300 font-medium transition-colors">Forgot Password?</a>
                 </div>
 
                 <button type="submit" id="submitButton" class="btn-admin w-full py-3.5 rounded-lg font-semibold text-white shadow-lg mt-2 flex items-center justify-center">

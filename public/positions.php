@@ -49,51 +49,25 @@ $all_candidates = $pdo->query("
     ORDER BY p.sort_order ASC, s.last_name ASC, s.first_name ASC
 ")->fetchAll(PDO::FETCH_ASSOC);
 
-foreach ($position_stats as $position) {
-    $position_name = $position['position_name'];
-    $candidates_query = $pdo->prepare("
-        SELECT 
-            c.candidate_id,
-            c.photo_url,
-            c.platform_text,
-            c.approved,
-            s.first_name,
-            s.middle_name,
-            s.last_name,
-            s.student_id,
-            pr.party_name,
-            pr.party_id,
-            e.name AS election_name,
-            e.election_id,
-            p.position_name,
-            p.position_id
-        FROM candidate c
-        JOIN student s ON c.student_id = s.student_id
-        JOIN party pr ON c.party_id = pr.party_id
-        JOIN election e ON c.election_id = e.election_id
-        JOIN positions p ON c.position_id = p.position_id
-        WHERE p.position_name = ?
-        ORDER BY s.last_name ASC, s.first_name ASC
-    ");
-    $candidates_query->execute([$position_name]);
-    
-        switch ($position_name) {
-            case 'President':
-                $president_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
-                break;
-            case 'Vice President':
-                $vice_president_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
-                break;
-            case 'Governor':
-                $governor_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
-                break;
-            case 'Vice Governor':
-                $vice_governor_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
-                break;
-            case 'Senator':
-                $senator_candidates = $candidates_query->fetchAll(PDO::FETCH_ASSOC);
-                break;
-        }
+// Group candidates by position in PHP (eliminates N+1 queries)
+foreach ($all_candidates as $cand) {
+    switch ($cand['position_name']) {
+        case 'President':
+            $president_candidates[] = $cand;
+            break;
+        case 'Vice President':
+            $vice_president_candidates[] = $cand;
+            break;
+        case 'Governor':
+            $governor_candidates[] = $cand;
+            break;
+        case 'Vice Governor':
+            $vice_governor_candidates[] = $cand;
+            break;
+        case 'Senator':
+            $senator_candidates[] = $cand;
+            break;
+    }
 }
 
 // Calculate totals
@@ -162,15 +136,9 @@ if (isset($_GET['view_profile'])) {
     $viewing_candidate = $stmt->fetch(PDO::FETCH_ASSOC);
 }
 
-// Function to fix photo paths
+// Function to resolve photo paths consistently from admin/staff/standalone routes
 function fixPhotoPath($photo_path) {
-    if (empty($photo_path)) {
-        return '../uploads/default.png';
-    } elseif (strpos($photo_path, '../uploads/') === false) {
-        // If it doesn't have the ../ prefix, add it
-        return '../' . ltrim($photo_path, '/');
-    }
-    return $photo_path;
+    return asset_url($photo_path ?: 'uploads/default.png');
 }
 ?>
 <!DOCTYPE html>

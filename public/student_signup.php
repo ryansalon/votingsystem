@@ -1,4 +1,3 @@
-
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
 
@@ -39,15 +38,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = "School Year must be in the format YYYY-YYYY (e.g., 2024-2025).";
     }
 
+    if ($semester && !in_array($semester, ['1st', '2nd'], true)) {
+        $errors[] = "Invalid semester selected.";
+    }
+
     if ($password !== $confirm) {
         $errors[] = "Passwords do not match.";
     }
 
-    if (strlen($password) < 6) {
-        $errors[] = "Password must be at least 6 characters long.";
+    if (strlen($password) < 8) {
+        $errors[] = "Password must be at least 8 characters long.";
     }
 
-    // Insert if valid
+    // Insert if valid (accounts start as 'pending' until an admin approves)
     if (empty($errors)) {
         $stmt = $pdo->prepare("SELECT student_id FROM student WHERE student_id = :id");
         $stmt->execute(['id' => $student_id]);
@@ -60,7 +63,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $insert = $pdo->prepare("
                 INSERT INTO student 
                 (student_id, first_name, middle_name, last_name, institute_name, program_name, year_level, school_year, semester, password_hash, status) 
-                VALUES (:id, :first, :middle, :last, :institute, :program, :year, :school_year, :semester, :pass, 'active')
+                VALUES (:id, :first, :middle, :last, :institute, :program, :year, :school_year, :semester, :pass, 'pending')
             ");
 
             try {
@@ -77,7 +80,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'pass'        => $hash
                 ]);
 
-                $success = "Registration successful! <a href='login_student.php' class='text-green-400 underline'>Login here</a>.";
+                $success = "Registration submitted! Your account is pending administrator approval before you can <a href='login_student.php' class='text-green-400 underline'>log in</a>.";
             } catch (PDOException $ex) {
                 error_log('Student signup failed: ' . $ex->getMessage());
                 $errors[] = "Registration failed. Please try again.";
@@ -418,7 +421,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <i data-lucide="eye" id="passwordToggle" class="w-5 h-5"></i>
                             </button>
                         </div>
-                        <p class="text-gray-400 text-xs mt-1">Must be at least 6 characters</p>
+                        <p class="text-gray-400 text-xs mt-1">Must be at least 8 characters</p>
                     </div>
 
                     <!-- Confirm Password -->
@@ -515,9 +518,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             
             // Validate password length
-            if (password.length < 6) {
+            if (password.length < 8) {
                 e.preventDefault();
-                alert('Password must be at least 6 characters long!');
+                alert('Password must be at least 8 characters long!');
                 return false;
             }
         });

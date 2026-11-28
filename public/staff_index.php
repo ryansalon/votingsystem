@@ -4,28 +4,16 @@ require_once __DIR__ . '/../config/bootstrap.php';
 require_role(['staff']);
 
 
-// Resolve candidate photo to absolute path with fallback
+// Resolve candidate photo using shared asset helper
 function dashboardCandidatePhotoUrl($photo_url) {
-    if (empty($photo_url)) {
-        return '/uploads/default.png';
-    }
-    $trimmed = ltrim($photo_url);
-    if (stripos($trimmed, 'http://') === 0 || stripos($trimmed, 'https://') === 0 || strpos($trimmed, '//') === 0) {
-        return $trimmed;
-    }
-    return '/' . ltrim($trimmed, '/');
+    return asset_url($photo_url ?: 'uploads/default.png');
 }
 
-if (!isset($_SESSION["staff_id"]) || $_SESSION["role"] !== "staff") {
-    header("Location: staff_login.php");
-    exit;
-}
-
-// Fetch stats for dashboard (staff might have limited access)
+// Fetch stats for dashboard
 $total_students     = $pdo->query("SELECT COUNT(*) FROM student")->fetchColumn();
 $total_candidates   = $pdo->query("SELECT COUNT(*) FROM candidate")->fetchColumn();
 $total_positions    = $pdo->query("SELECT COUNT(*) FROM positions")->fetchColumn();
-$active_elections   = $pdo->query("SELECT COUNT(*) FROM election WHERE status='active'")->fetchColumn();
+$active_elections   = $pdo->query("SELECT COUNT(*) FROM election WHERE start_at <= NOW() AND end_at >= NOW()")->fetchColumn();
 $total_institutions = $pdo->query("SELECT COUNT(*) FROM institute")->fetchColumn();
 $total_parties      = $pdo->query("SELECT COUNT(*) FROM party")->fetchColumn();
 $total_ballots      = $pdo->query("SELECT COUNT(*) FROM ballot")->fetchColumn();
@@ -1541,7 +1529,7 @@ if (count($recent_winners) > 0) {
 <div class="sidebar" id="sidebar">
   <div class="sidebar-header">
     <div class="logo">
-      <img src="../cpsc logo2.png" alt="CPSC Logo" class="logo-image">
+      <img src="<?= e(asset_url('cpsc logo2.png')) ?>" alt="CPSC Logo" class="logo-image">
       <div class="logo-text">
         <h2>Staff Panel</h2>
         <p>Electronic Voting System</p>
@@ -1635,7 +1623,7 @@ if (count($recent_winners) > 0) {
     </div>
     <div class="header-title">
       <div class="header-logos">
-        <img src="../cpsc-csg.png" alt="CPSC CSG Logo" class="header-logo">
+        <img src="<?= e(asset_url('cpsc-csg.png')) ?>" alt="CPSC CSG Logo" class="header-logo">
       </div>
       <span>Electronic Voting System For CPSC Student Council</span>
     </div>
@@ -1893,15 +1881,15 @@ if (count($recent_winners) > 0) {
                         <div class="leading-candidate">
                           <div class="candidate-avatar-sm">
                             <?php if (!empty($top_candidate['photo_url'])): ?>
-                              <img src="<?= htmlspecialchars($top_photo) ?>" alt="Candidate Photo" onerror="this.src='/uploads/default.png'">
+                              <img src="<?= e($top_photo) ?>" alt="Candidate Photo" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                             <?php else: ?>
-                              <?= $top_initial ?>
+                              <?= e($top_initial) ?>
                             <?php endif; ?>
                           </div>
                           <div class="candidate-info-sm">
                             <strong><?= htmlspecialchars($top_candidate['candidate_name']) ?></strong>
                             <?php if ($top_candidate['party_name']): ?>
-                              <small class="text-muted d-block"><?= $top_candidate['party_name'] ?></small>
+                              <small class="text-muted d-block"><?= e($top_candidate['party_name']) ?></small>
                             <?php endif; ?>
                           </div>
                           <div class="vote-count-sm">
@@ -1992,7 +1980,7 @@ if (count($recent_winners) > 0) {
                           <small><?= htmlspecialchars($winner['position_name']) ?></small>
                         </div>
                         <?php if ($winner['party_name']): ?>
-                          <span class="party-badge-sm"><?= $winner['party_name'] ?></span>
+                          <span class="party-badge-sm"><?= e($winner['party_name']) ?></span>
                         <?php endif; ?>
                       </div>
                     <?php endforeach; ?>

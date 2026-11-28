@@ -1,11 +1,9 @@
-
 <?php
 require_once __DIR__ . '/../../config/bootstrap.php';
 
 require_role(['admin', 'staff']);
 
-// Check authentication and get user info
-$is_authenticated = true;
+// Get user info
 $current_user_role = current_user_role();
 $current_user_id = null;
 
@@ -15,12 +13,13 @@ if ($current_user_role === 'admin' && isset($_SESSION['admin_id'])) {
     $current_user_id = $_SESSION['staff_id'];
 }
 
+$shellUrl = app_url($current_user_role === 'admin' ? 'admin/admin_index.php' : 'staff_index.php');
+
 // Get student ID from URL
 $student_id = $_GET['id'] ?? null;
 
-// FIXED: Use proper redirect
 if (!$student_id) {
-    header("Location: " . ($current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php') . "?page=students");
+    header('Location: ' . $shellUrl . '?page=students');
     exit;
 }
 
@@ -52,7 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_student'])) {
     $year_level   = $_POST['year_level'] ?? '';
     $semester     = $_POST['semester'] ?? '1st';
     $school_year  = $_POST['school_year'] ?? ''; 
-    $status       = $_POST['status'] ?? '';
+    $status       = in_array($_POST['status'] ?? '', ['active', 'inactive', 'pending'], true) ? $_POST['status'] : 'inactive';
 
     // ✅ Extract institute_name and program_name from combined dropdown
     $combo = explode('|', $_POST['institute_program'] ?? '');
@@ -154,9 +153,8 @@ $stmt = $pdo->prepare("SELECT * FROM student WHERE student_id = :student_id");
 $stmt->execute(['student_id' => $student_id]);
 $student = $stmt->fetch(PDO::FETCH_ASSOC);
 
-// FIXED: Use proper redirect
 if (!$student) {
-    header("Location: " . ($current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php') . "?page=students");
+    header('Location: ' . $shellUrl . '?page=students');
     exit;
 }
 
@@ -744,16 +742,14 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                         <?php endif; ?>
                     </div>
                 </div>
-                <!-- FIXED: Use proper routing -->
-                <a href="<?= $current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php' ?>?page=students" class="back-btn">
+                <a href="<?= e($shellUrl . '?page=students') ?>" class="back-btn">
                     <i class="fas fa-arrow-left"></i>
                     Back to Students
                 </a>
             </div>
         </div>
 
-        <!-- FIXED: Form action with proper routing -->
-        <form class="form-card" method="POST" action="<?= $current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php' ?>?page=edit_student&id=<?= htmlspecialchars($student_id) ?>">
+        <form class="form-card" method="POST" action="<?= e($shellUrl . '?page=edit_student&id=' . urlencode((string)$student_id)) ?>">
             <?= csrf_field() ?>
             <?php if ($current_user_role === 'staff'): ?>
                 <div class="staff-notice">
@@ -903,7 +899,6 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                     </label>
                     <div class="status-toggle">
                         <div class="status-option">
-                            <!-- Only disable form for staff users with pending requests -->
                             <input type="radio" id="status_active" name="status" value="active" 
                                 <?= $student['status'] === 'active' ? 'checked' : '' ?> <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                             <label for="status_active" class="status-label">
@@ -912,7 +907,14 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
                             </label>
                         </div>
                         <div class="status-option">
-                            <!-- Only disable form for staff users with pending requests -->
+                            <input type="radio" id="status_pending" name="status" value="pending" 
+                                <?= $student['status'] === 'pending' ? 'checked' : '' ?> <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
+                            <label for="status_pending" class="status-label">
+                                <i class="fas fa-clock"></i>
+                                Pending
+                            </label>
+                        </div>
+                        <div class="status-option">
                             <input type="radio" id="status_inactive" name="status" value="inactive" 
                                 <?= $student['status'] === 'inactive' ? 'checked' : '' ?> <?= ($current_user_role === 'staff' && !$canEdit) ? 'disabled' : '' ?>>
                             <label for="status_inactive" class="status-label">
@@ -948,8 +950,7 @@ $institutes = $pdo->query("SELECT institute_name, program_name FROM institute OR
 
             <!-- Action Buttons -->
             <div class="button-group">
-                <!-- FIXED: Use proper routing -->
-                <a href="<?= $current_user_role === 'admin' ? 'admin_index.php' : 'staff_index.php' ?>?page=students" class="cancel-btn">
+                <a href="<?= e($shellUrl . '?page=students') ?>" class="cancel-btn">
                     <i class="fas fa-times"></i>
                     Cancel
                 </a>

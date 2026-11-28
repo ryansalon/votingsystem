@@ -1,0 +1,2 @@
+# Deny direct web access to shared PHP libraries
+Require all denied

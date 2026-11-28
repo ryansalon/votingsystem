@@ -1,4 +1,3 @@
-﻿
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
 
@@ -6,52 +5,18 @@ require_once __DIR__ . '/../config/bootstrap.php';
 require_student();
 
 $student_id = $_SESSION['student_id'];
-$success_message = '';
-$error_message = '';
 $alignment_notice = $_SESSION['alignment_notice'] ?? '';
 unset($_SESSION['alignment_notice']);
-$show_academic_form = false;
 
-// Handle academic info updates (semester and school year only)
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_academic'])) {
-    verify_csrf();
-    $new_semester = trim($_POST['semester'] ?? '');
-    $new_school_year = trim($_POST['school_year'] ?? '');
-
-    // Whitelist semesters (case-insensitive compare; store canonical casing)
-    $allowed_semesters = ['1st' => '1st', '2nd' => '2nd', 'summer' => 'Summer'];
-
-    if (!$new_semester || !$new_school_year) {
-        $error_message = "Please provide both semester and school year.";
-        $show_academic_form = true;
-    } elseif (!preg_match('/^\d{4}-\d{4}$/', $new_school_year)) {
-        $error_message = "School Year must be in the format YYYY-YYYY (e.g., 2024-2025).";
-        $show_academic_form = true;
-    } elseif (!isset($allowed_semesters[strtolower($new_semester)])) {
-        $error_message = "Invalid semester selected.";
-        $show_academic_form = true;
-    } else {
-        $new_semester = $allowed_semesters[strtolower($new_semester)];
-
-        $update_stmt = $pdo->prepare("UPDATE student SET semester = ?, school_year = ? WHERE student_id = ?");
-        $update_stmt->execute([$new_semester, $new_school_year, $student_id]);
-
-        // Keep session in sync for subsequent requests
-        $_SESSION['student_semester'] = $new_semester;
-        $_SESSION['student_school_year'] = $new_school_year;
-        $success_message = "Academic details updated. Please review available elections below.";
-        $alignment_notice = '';
-        $show_academic_form = false;
-    }
-}
-
-// Fetch student info
-$stmt = $pdo->prepare("SELECT first_name, middle_name, last_name, year_level, school_year, semester FROM student WHERE student_id = ?");
+// Fetch student info (academic term is read-only for students; only admins may update it)
+$stmt = $pdo->prepare("SELECT first_name, middle_name, last_name, year_level, school_year, semester, institute_name, program_name FROM student WHERE student_id = ?");
 $stmt->execute([$student_id]);
 $student = $stmt->fetch(PDO::FETCH_ASSOC);
 $student_name = $student['first_name'] . ' ' . ($student['middle_name'] ? $student['middle_name'] . ' ' : '') . $student['last_name'];
 $student_school_year = $student['school_year'] ?? '';
 $student_semester = $student['semester'] ?? '';
+$student_institute = $student['institute_name'] ?? '';
+$student_program = $student['program_name'] ?? '';
 
 // Get elections data - Updated queries to use date comparisons instead of status
 $filterParams = [
@@ -90,17 +55,13 @@ $past_stmt = $pdo->prepare("
 $past_stmt->execute($filterParams);
 $past_elections = $past_stmt->fetchAll();
 
-// Check voting status for each active election
+// Check voting status for all elections in ONE query (avoids N+1 loop)
+$voted_stmt = $pdo->prepare("SELECT DISTINCT election_id FROM ballot WHERE student_id = ?");
+$voted_stmt->execute([$student_id]);
+$voted_ids = array_flip(array_map('intval', $voted_stmt->fetchAll(PDO::FETCH_COLUMN)));
 $voting_status = [];
 foreach ($active_elections as $election) {
-    $stmt = $pdo->prepare("
-        SELECT COUNT(*) as has_voted 
-        FROM ballot 
-        WHERE election_id = ? AND student_id = ?
-    ");
-    $stmt->execute([$election['election_id'], $student_id]);
-    $result = $stmt->fetch();
-    $voting_status[$election['election_id']] = $result['has_voted'] > 0;
+    $voting_status[$election['election_id']] = isset($voted_ids[(int)$election['election_id']]);
 }
 
 // Get summary statistics (filtered to the student's school year and semester)
@@ -123,27 +84,9 @@ $total_candidates_stmt = $pdo->prepare("
 $total_candidates_stmt->execute($filterParams);
 $total_candidates = $total_candidates_stmt->fetch()['count'];
 
-// Fetch approved candidates for the voting section
-$candidates_stmt = $pdo->prepare("
-    SELECT c.candidate_id AS id, 
-           CONCAT(s.first_name, ' ', IFNULL(s.middle_name,''), ' ', s.last_name) AS name,
-           c.platform_text AS platform,
-           p.position_name AS position
-    FROM candidate c
-    JOIN positions p ON c.position_id = p.position_id
-    JOIN student s ON c.student_id = s.student_id
-    JOIN election e ON c.election_id = e.election_id
-    WHERE c.approved = 1
-    AND e.school_year = :school_year
-    AND e.semester = :semester
-    ORDER BY p.position_name, s.last_name
-");
-$candidates_stmt->execute($filterParams);
-$candidates = $candidates_stmt->fetchAll(PDO::FETCH_ASSOC);
-
 $no_elections_for_student = empty($active_elections) && empty($upcoming_elections) && empty($past_elections);
 if (empty($alignment_notice) && $no_elections_for_student) {
-    $alignment_notice = "Your school year ({$student_school_year}) and semester ({$student_semester}) are not aligned with any available elections. Update them below.";
+    $alignment_notice = "Your school year ({$student_school_year}) and semester ({$student_semester}) are not aligned with any available elections. Contact an administrator if your term record needs updating.";
 }
 ?>
 
@@ -924,14 +867,14 @@ if (empty($alignment_notice) && $no_elections_for_student) {
 <div class="header">
   <div class="header-left">
     <div class="header-logos">
-      <img src="/cpsc logo2.png" alt="CPSC Logo" class="header-logo">
-      <img src="/cpsc-csg.png" alt="CSG Logo" class="header-logo">
+      <img src="<?= e(asset_url('cpsc logo2.png')) ?>" alt="CPSC Logo" class="header-logo">
+      <img src="<?= e(asset_url('cpsc-csg.png')) ?>" alt="CSG Logo" class="header-logo">
     </div>
     <div class="header-title">
       <i class="fas fa-chart-line"></i> Student Dashboard
     </div>
   </div>
-  <a href="#academic-info" class="header-info profile-link" title="Update semester or school year">
+  <a href="#academic-info" class="header-info profile-link" title="View academic details">
     <i class="fas fa-user-graduate me-1"></i><?= htmlspecialchars($student_name) ?>
   </a>
 </div>
@@ -944,54 +887,28 @@ if (empty($alignment_notice) && $no_elections_for_student) {
     <p>Monitor and participate in your student elections</p>
   </div>
 
-  <?php if (!empty($error_message)): ?>
-    <div class="notice-card error">
-      <i class="fas fa-times-circle"></i>
-      <div>
-        <strong><?= htmlspecialchars($error_message) ?></strong>
-      </div>
-    </div>
-  <?php endif; ?>
-
   <?php if (!empty($alignment_notice)): ?>
     <div class="notice-card">
       <i class="fas fa-info-circle"></i>
       <div>
         <strong>Not aligned with an election</strong>
         <p style="margin: 4px 0 0 0; color:#4b5563;">
-            <?= htmlspecialchars($alignment_notice) ?> <a href="#academic-info" class="open-academic">Update now</a>.
+            <?= htmlspecialchars($alignment_notice) ?>
         </p>
       </div>
     </div>
   <?php endif; ?>
 
-  <div id="academic-info" class="dashboard-header edit-card" style="<?= $show_academic_form ? '' : 'display:none;' ?>">
+  <div id="academic-info" class="dashboard-header edit-card" style="display:none;">
     <div class="edit-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <div>
-            <h3 style="margin:0;color:#0f172a;">Academic Details</h3>
-            <p style="margin:4px 0 0 0;color:#64748b;">Adjust your semester or school year to match the correct election.</p>
+            <h3 style="margin:0;color:#0f172a;">Registered Academic Details</h3>
+            <p style="margin:4px 0 0 0;color:#64748b;">
+                <?= e($student_institute) ?> · <?= e($student_program) ?> · SY <?= e($student_school_year) ?> (<?= e($student_semester) ?> Sem).
+                Contact an administrator or the SSG office if these details need correction.
+            </p>
         </div>
     </div>
-    <form method="POST" class="form-grid">
-        <?= csrf_field() ?>
-        <input type="hidden" name="update_academic" value="1">
-        <div class="form-group">
-            <label for="semester">Semester</label>
-            <select id="semester" name="semester" required>
-                <option value="" disabled <?= $student_semester === '' ? 'selected' : '' ?>>Select semester</option>
-                <option value="1st" <?= $student_semester === '1st' ? 'selected' : '' ?>>1st</option>
-                <option value="2nd" <?= $student_semester === '2nd' ? 'selected' : '' ?>>2nd</option>
-                <option value="Summer" <?= $student_semester === 'Summer' ? 'selected' : '' ?>>Summer</option>
-            </select>
-        </div>
-        <div class="form-group">
-            <label for="school_year">School Year</label>
-            <input type="text" id="school_year" name="school_year" placeholder="2024-2025" value="<?= htmlspecialchars($student_school_year) ?>" required>
-        </div>
-        <div class="form-group" style="align-self:stretch;display:flex;align-items:flex-end;">
-            <button type="submit" class="btn-primary" style="width:100%;">Save changes</button>
-        </div>
-    </form>
   </div>
 
   <!-- Summary Cards -->

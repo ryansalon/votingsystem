@@ -1,10 +1,11 @@
-﻿<?php
+<?php
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/registry.php';
+require_once __DIR__ . '/../lib/requests.php';
 
 require_role(['admin', 'staff']);
 
-// Check authentication and get user info
-$is_authenticated = true;
+// Get user info
 $current_user_role = current_user_role();
 $current_user_id = null;
 
@@ -14,163 +15,13 @@ if ($current_user_role === 'admin' && isset($_SESSION['admin_id'])) {
     $current_user_id = $_SESSION['staff_id'];
 }
 
-// âœ… Initialize variables to avoid "undefined" warnings
+$dashboardUrl = app_url(($current_user_role === 'admin' ? 'admin/admin_index.php' : 'staff_index.php') . '?page=home');
+
+// Initialize variables to avoid "undefined" warnings
 $institute_name = '';
 $program_name = '';
 
-// Election Registry helpers (snapshot + lock)
-function registryDir() {
-    return realpath(__DIR__ . '/..') . DIRECTORY_SEPARATOR . 'registry_docs';
-}
-
-function registryPaths($school_year, $semester) {
-    $safe_sy = preg_replace('/[^0-9\-]/', '', $school_year);
-    $safe_sem = preg_replace('/[^A-Za-z0-9]/', '', $semester);
-    $dir = registryDir();
-    return [
-        'dir' => $dir,
-        'json' => $dir . DIRECTORY_SEPARATOR . "registry_{$safe_sy}_{$safe_sem}.jsonl",
-        'html' => $dir . DIRECTORY_SEPARATOR . "registry_{$safe_sy}_{$safe_sem}.html",
-        'title' => "Election Registry — {$school_year} — {$semester}",
-    ];
-}
-
-function renderRegistryHtml($title, array $records) {
-    ob_start();
-    ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title><?= htmlspecialchars($title) ?></title>
-    <style>
-        body { font-family: Arial, sans-serif; background:#f7fafc; padding: 24px; color:#1f2937; }
-        h1 { margin-bottom: 8px; }
-        .meta { color:#4b5563; margin-bottom: 16px; }
-        table { width: 100%; border-collapse: collapse; background: white; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
-        th, td { border: 1px solid #e5e7eb; padding: 8px 10px; font-size: 14px; text-align: left; }
-        th { background: #0f766e; color: white; }
-        tr:nth-child(even) { background: #f9fafb; }
-        .status-active { color: #16a34a; font-weight: 600; }
-        .status-inactive { color: #dc2626; font-weight: 600; }
-    </style>
-</head>
-<body>
-    <h1><?= htmlspecialchars($title) ?></h1>
-    <div class="meta">Generated at <?= htmlspecialchars(date('Y-m-d H:i:s')) ?> | Locked snapshot</div>
-    <table>
-        <thead>
-            <tr>
-                <th>Student ID</th>
-                <th>Full Name</th>
-                <th>Institute</th>
-                <th>Program</th>
-                <th>Year Level</th>
-                <th>Semester</th>
-                <th>School Year</th>
-                <th>Status</th>
-            </tr>
-        </thead>
-        <tbody>
-            <?php if (empty($records)): ?>
-                <tr><td colspan="8">No students registered for this election yet.</td></tr>
-            <?php else: ?>
-                <?php foreach ($records as $rec): ?>
-                    <tr>
-                        <td><?= htmlspecialchars($rec['student_id'] ?? '') ?></td>
-                        <td><?= htmlspecialchars($rec['full_name'] ?? '') ?></td>
-                        <td><?= htmlspecialchars($rec['institute'] ?? '') ?></td>
-                        <td><?= htmlspecialchars($rec['program'] ?? '') ?></td>
-                        <td><?= htmlspecialchars($rec['year_level'] ?? '') ?></td>
-                        <td><?= htmlspecialchars($rec['semester'] ?? '') ?></td>
-                        <td><?= htmlspecialchars($rec['school_year'] ?? '') ?></td>
-                        <td class="<?= (isset($rec['status']) && strtolower($rec['status']) === 'active') ? 'status-active' : 'status-inactive' ?>">
-                            <?= htmlspecialchars($rec['status'] ?? '') ?>
-                        </td>
-                    </tr>
-                <?php endforeach; ?>
-            <?php endif; ?>
-        </tbody>
-    </table>
-</body>
-</html>
-<?php
-    return ob_get_clean();
-}
-
-function snapshotStudentsForElection(PDO $pdo, $school_year, $semester) {
-    $stmt = $pdo->prepare("SELECT student_id, first_name, middle_name, last_name, institute_name, program_name, year_level, semester, school_year, status FROM student WHERE school_year = :sy AND semester = :sem");
-    $stmt->execute(['sy' => $school_year, 'sem' => $semester]);
-    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    $records = [];
-    foreach ($rows as $row) {
-        $middle_initial = empty($row['middle_name']) ? '' : ' ' . strtoupper(substr($row['middle_name'], 0, 1)) . '.';
-        $records[] = [
-            'student_id' => $row['student_id'],
-            'full_name' => trim(($row['last_name'] ?? '') . ', ' . ($row['first_name'] ?? '') . $middle_initial),
-            'institute' => $row['institute_name'],
-            'program' => $row['program_name'],
-            'year_level' => $row['year_level'],
-            'semester' => $row['semester'],
-            'school_year' => $row['school_year'],
-            'status' => $row['status']
-        ];
-    }
-    return $records;
-}
-
-function ensureRegistryDocument(PDO $pdo, $school_year, $semester) {
-    $paths = registryPaths($school_year, $semester);
-    if (!is_dir($paths['dir'])) {
-        mkdir($paths['dir'], 0775, true);
-    }
-    if (file_exists($paths['json']) && file_exists($paths['html'])) {
-        return;
-    }
-    $records = snapshotStudentsForElection($pdo, $school_year, $semester);
-    $jsonContent = '';
-    foreach ($records as $rec) {
-        $jsonContent .= json_encode($rec) . PHP_EOL;
-    }
-    file_put_contents($paths['json'], $jsonContent);
-    file_put_contents($paths['html'], renderRegistryHtml($paths['title'], $records));
-}
-
-function appendStudentToRegistry(array $studentData, $school_year, $semester) {
-    $paths = registryPaths($school_year, $semester);
-    if (!is_dir($paths['dir'])) {
-        mkdir($paths['dir'], 0775, true);
-    }
-    if (!file_exists($paths['json'])) {
-        file_put_contents($paths['json'], '');
-    }
-    $record = [
-        'student_id' => $studentData['student_id'],
-        'full_name' => $studentData['full_name'],
-        'institute' => $studentData['institute_name'],
-        'program' => $studentData['program_name'],
-        'year_level' => $studentData['year_level'],
-        'semester' => $semester,
-        'school_year' => $school_year,
-        'status' => $studentData['status'] ?? 'active'
-    ];
-    file_put_contents($paths['json'], json_encode($record) . PHP_EOL, FILE_APPEND);
-    $lines = file($paths['json'], FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-    $records = [];
-    foreach ($lines as $line) {
-        $decoded = json_decode($line, true);
-        if (is_array($decoded)) {
-            $records[] = $decoded;
-        }
-    }
-    file_put_contents($paths['html'], renderRegistryHtml($paths['title'], $records));
-}
-function electionExistsForTerm(PDO $pdo, $school_year, $semester) {
-    $stmt = $pdo->prepare("SELECT COUNT(*) FROM election WHERE school_year = :sy AND semester = :sem");
-    $stmt->execute(['sy' => $school_year, 'sem' => $semester]);
-    return $stmt->fetchColumn() > 0;
-}
-// âœ… Function to check for pending requests (staff-specific)
+// Function to check for pending requests (staff-specific)
 function hasPendingRequests($student_id, $pdo, $staff_id = null) {
     $sql = "SELECT COUNT(*) FROM pending_requests 
             WHERE target_table = 'student' 
@@ -407,17 +258,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_student'])) {
     }
 }
 
-// Handle Delete - Check both URL parameter and form submission
-$delete_requested = false;
-if (isset($_GET['delete']) && isset($_GET['page']) && $_GET['page'] === 'students') {
-    $id = $_GET['delete'];
-    $delete_requested = true;
-}
-
-if ($delete_requested) {
+// Handle Delete (POST-only with CSRF)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_student_id'])) {
     verify_csrf();
+    $id = trim((string)$_POST['delete_student_id']);
     if ($current_user_role === 'admin') {
-        // Admin: Direct delete
         try {
             $stmt = $pdo->prepare("DELETE FROM student WHERE student_id = :id");
             $stmt->execute(['id' => $id]);
@@ -427,9 +272,7 @@ if ($delete_requested) {
             echo "<div class='alert danger'><i class='fas fa-exclamation-triangle'></i> An error occurred. Please try again.</div>";
         }
     } else {
-        // Staff: Create delete request with student data
         try {
-            // Get student data first
             $stmt = $pdo->prepare("SELECT * FROM student WHERE student_id = :id");
             $stmt->execute(['id' => $id]);
             $student_data = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -446,19 +289,8 @@ if ($delete_requested) {
                     'semester' => $student_data['semester'],
                     'school_year' => $student_data['school_year'],
                     'status' => $student_data['status'],
-                    'password_hash' => $student_data['password_hash']
                 ];
-
-                $stmt = $pdo->prepare("INSERT INTO pending_requests 
-                    (action_type, target_table, target_id, request_data, requested_by, status, created_at) 
-                    VALUES 
-                    ('delete', 'student', :target_id, :request_data, :requested_by, 'pending', NOW())");
-                $stmt->execute([
-                    'target_id'    => $id,
-                    'request_data' => json_encode($request_data),
-                    'requested_by' => $current_user_id
-                ]);
-                
+                submit_pending_request($pdo, 'delete', 'student', $id, $request_data, $current_user_id);
                 echo "<div class='alert success'><i class='fas fa-clock'></i> Student deletion request submitted! Waiting for admin approval.</div>";
             } else {
                 echo "<div class='alert danger'><i class='fas fa-exclamation-circle'></i> Student not found!</div>";
@@ -1497,7 +1329,7 @@ foreach ($sy_semesters as $entry) {
                 <button class="print-btn" onclick="generateReport()">
                     <i class="fas fa-print"></i> Print Student Report
                 </button>
-                <a href="<?= $current_user_role === 'admin' ? 'admin_index.php?page=home' : 'staff_index.php?page=home' ?>" class="back-btn">
+                <a href="<?= e($dashboardUrl) ?>" class="back-btn">
                     <i class="fas fa-arrow-left"></i> Back to Dashboard
                 </a>
             </div>
@@ -1643,6 +1475,7 @@ foreach ($sy_semesters as $entry) {
                             <label><i class="fas fa-toggle-on"></i> Status</label>
                             <select name="status" required>
                                 <option value="active" <?= $editing_student['status'] === 'active' ? 'selected' : '' ?>>Active</option>
+                                <option value="pending" <?= $editing_student['status'] === 'pending' ? 'selected' : '' ?>>Pending Approval</option>
                                 <option value="inactive" <?= $editing_student['status'] === 'inactive' ? 'selected' : '' ?>>Inactive</option>
                             </select>
                         </div>
@@ -1938,45 +1771,40 @@ foreach ($sy_semesters as $entry) {
                                         <td><span class="semester-badge"><?= htmlspecialchars($s['semester'] ?? '1st') ?> Sem</span></td> <!-- âœ… Added Semester Cell -->
                                         <td><span class="school-year-badge"><?= htmlspecialchars($s['school_year'] ?? '') ?></span></td> <!-- âœ… Added School Year Cell -->
                                         <td>
+                                            <?php
+                                                $stColor = $s['status'] === 'active' ? '#059669' : ($s['status'] === 'pending' ? '#d97706' : '#dc2626');
+                                            ?>
                                             <?php if ($current_user_role === 'admin'): ?>
-                                                <!-- Admin only sees active/inactive status -->
-                                                <span style="color: <?= $s['status'] === 'active' ? '#059669' : '#dc2626' ?>; font-weight: 600;">
-                                                    <?= ucfirst($s['status']) ?>
+                                                <span style="color: <?= $stColor ?>; font-weight: 600;">
+                                                    <?= e(ucfirst($s['status'])) ?>
                                                 </span>
                                             <?php else: ?>
-                                                <!-- Staff sees pending status if they have pending requests -->
                                                 <?php if (hasPendingRequests($s['student_id'], $pdo, $current_user_id)): ?>
                                                     <span class="pending-badge">
                                                         <i class="fas fa-clock"></i> Pending
                                                     </span>
                                                 <?php else: ?>
-                                                    <span style="color: <?= $s['status'] === 'active' ? '#059669' : '#dc2626' ?>; font-weight: 600;">
-                                                        <?= ucfirst($s['status']) ?>
+                                                    <span style="color: <?= $stColor ?>; font-weight: 600;">
+                                                        <?= e(ucfirst($s['status'])) ?>
                                                     </span>
                                                 <?php endif; ?>
                                             <?php endif; ?>
                                         </td>
                                         <td class="actions no-print" data-sysem="<?= htmlspecialchars($row_sysem) ?>" data-locked="<?= $is_locked ? '1' : '0' ?>">
-                                            <!-- FIXED: Edit button now points to the same page with edit parameter -->
                                             <?php if (!$is_locked): ?>
                                             <a href="?page=students&edit=<?= urlencode($s['student_id'] ?? '') ?>" class="action-btn edit">
                                                 <i class="fas fa-edit"></i> 
                                                 Edit
                                             </a>
                                             <?php endif; ?>
-                                            <?php if ($current_user_role === 'admin'): ?>
-                                                <a href="?page=students&delete=<?= urlencode($s['student_id'] ?? '') ?>&csrf_token=<?= csrf_token() ?>"
-                                                onclick="return confirm('Are you sure you want to delete this student?')"
-                                                class="action-btn delete">
-                                                    <i class="fas fa-trash"></i> Delete
-                                                </a>
-                                            <?php else: ?>
-                                                <a href="?page=students&delete=<?= urlencode($s['student_id'] ?? '') ?>&csrf_token=<?= csrf_token() ?>"
-                                                onclick="return confirm('Request student deletion? This will need admin approval.')"
-                                                class="action-btn delete">
-                                                    <i class="fas fa-trash"></i> Request Delete
-                                                </a>
-                                            <?php endif; ?>
+                                            <?php $delConfirm = $current_user_role === 'admin' ? 'Are you sure you want to delete this student?' : 'Request student deletion? This will need admin approval.'; ?>
+                                            <form method="POST" style="display:inline;" onsubmit="return confirm(<?= e(json_encode($delConfirm)) ?>);">
+                                                <?= csrf_field() ?>
+                                                <input type="hidden" name="delete_student_id" value="<?= e($s['student_id'] ?? '') ?>">
+                                                <button type="submit" class="action-btn delete" style="border:none; cursor:pointer;">
+                                                    <i class="fas fa-trash"></i> <?= $current_user_role === 'admin' ? 'Delete' : 'Request Delete' ?>
+                                                </button>
+                                            </form>
                                         </td>
                                     </tr>
                             <?php endforeach; ?>

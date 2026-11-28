@@ -11,47 +11,50 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     verify_csrf();
     $student_id = trim($_POST["student_id"] ?? '');
     $password   = trim($_POST["password"] ?? '');
+    $rl_key     = 'student|' . strtolower($student_id) . '|' . ($_SERVER['REMOTE_ADDR'] ?? 'local');
+    $lock_wait  = login_rate_limit_check($rl_key, 5, 600);
 
-    if ($student_id && $password) {
+    if ($lock_wait !== null) {
+        $mins = max(1, (int)ceil($lock_wait / 60));
+        $error = "Too many failed login attempts. Please try again in {$mins} minute(s).";
+    } elseif ($student_id && $password) {
         $sql  = "SELECT * FROM student WHERE student_id = ?";
         $stmt = $pdo->prepare($sql);
         $stmt->execute([$student_id]);
         $student = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($student && password_verify($password, $student["password_hash"])) {
-            // ✅ Check if student is active
-            if ($student['status'] !== 'active') {
+            login_rate_limit_record($rl_key, true);
+            if ($student['status'] === 'pending') {
+                $error = "Your registration is pending administrator approval. Please check back later.";
+            } elseif ($student['status'] !== 'active') {
                 $error = "Your account is not active. Please contact administrator.";
             } else {
-                // ✅ Get student's school year
                 $student_school_year = $student['school_year'];
                 $student_semester = $student['semester'] ?? '';
                 $current_time = date('Y-m-d H:i:s');
-                
-                // ✅ Check if there's an active election for the student's school year AND semester
-                // USING TIME-BASED CHECKING ONLY (not database status)
+
                 $check_election_sql = "
-                    SELECT e.* 
-                    FROM election e 
-                    WHERE e.school_year = ? 
+                    SELECT e.*
+                    FROM election e
+                    WHERE e.school_year = ?
                     AND e.semester = ?
-                    AND e.start_at <= ? 
+                    AND e.start_at <= ?
                     AND e.end_at >= ?
                     LIMIT 1
                 ";
-                
+
                 $check_stmt = $pdo->prepare($check_election_sql);
                 $check_stmt->execute([$student_school_year, $student_semester, $current_time, $current_time]);
                 $active_election = $check_stmt->fetch(PDO::FETCH_ASSOC);
-                
-                // Set session details (allow login even if election isn't aligned)
+
                 $_SESSION["student_id"] = $student["student_id"];
                 $_SESSION["student_name"] = $student["first_name"] . " " . $student["last_name"];
                 $_SESSION["student_school_year"] = $student_school_year;
                 $_SESSION["student_semester"] = $student_semester;
                 $_SESSION["student_institute"] = $student["institute_name"];
                 $_SESSION["student_program"] = $student["program_name"];
-                
+
                 if ($active_election) {
                     $_SESSION["election_id"] = $active_election["election_id"];
                     $_SESSION["election_name"] = $active_election["name"];
@@ -59,15 +62,15 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                     unset($_SESSION["alignment_notice"]);
                 } else {
                     unset($_SESSION["election_id"], $_SESSION["election_name"], $_SESSION["election_semester"]);
-                    $_SESSION["alignment_notice"] = "Your school year ({$student_school_year}) and semester ({$student_semester}) are not aligned with an active election. Update them in your dashboard.";
+                    $_SESSION["alignment_notice"] = "No active election matches your registered term ({$student_school_year} {$student_semester}). Contact an administrator if your term needs correction.";
                 }
-                
-                // Redirect to student dashboard
+
                 login_session_regenerate();
                 header("Location: student_dashboard.php");
                 exit;
             }
         } else {
+            login_rate_limit_record($rl_key, false);
             $error = "Invalid Student ID or Password.";
         }
     } else {

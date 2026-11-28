@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/tally.php';
 
 require_student();
 
@@ -50,94 +51,15 @@ if ($election_id > 0) {
     $election = $stmt->fetch(PDO::FETCH_ASSOC);
 }
 
-// Helper to normalize photo URLs
-function studentTallyPhoto($photo_url) {
-    if (empty($photo_url)) {
-        return '/uploads/default.png';
-    }
-    $trimmed = ltrim($photo_url);
-    if (stripos($trimmed, 'http://') === 0 || stripos($trimmed, 'https://') === 0 || strpos($trimmed, '//') === 0) {
-        return $trimmed;
-    }
-    return '/' . ltrim($trimmed, '/');
-}
-
 $vote_tally = [];
 $total_ballots = 0;
 $voter_turnout = 0;
 
 if ($election) {
-    // Ballots and turnout
-    $stmt = $pdo->prepare("SELECT COUNT(DISTINCT ballot_id) FROM ballot WHERE election_id = ?");
-    $stmt->execute([$election_id]);
-    $total_ballots = (int) $stmt->fetchColumn();
-
-    $total_students = (int) $pdo->query("SELECT COUNT(*) FROM student")->fetchColumn();
-    $voter_turnout = $total_students > 0 ? round(($total_ballots / $total_students) * 100, 2) : 0;
-
-    // Votes per candidate
-    $stmt = $pdo->prepare("
-        SELECT 
-            p.position_id,
-            p.position_name,
-            c.candidate_id,
-            CONCAT(s.first_name, ' ', COALESCE(s.middle_name, ''), ' ', s.last_name) AS candidate_name,
-            s.year_level,
-            s.program_name,
-            pt.party_name,
-            c.photo_url,
-            COUNT(v.vote_id) AS vote_count
-        FROM positions p
-        LEFT JOIN candidate c ON p.position_id = c.position_id AND c.election_id = ? AND c.approved = 1
-        LEFT JOIN student s ON c.student_id = s.student_id
-        LEFT JOIN party pt ON c.party_id = pt.party_id
-        LEFT JOIN vote v ON c.candidate_id = v.candidate_id 
-            AND v.ballot_id IN (SELECT ballot_id FROM ballot WHERE election_id = ?)
-        WHERE p.position_id IN (SELECT DISTINCT position_id FROM candidate WHERE election_id = ?)
-        GROUP BY p.position_id, c.candidate_id
-        ORDER BY 
-            CASE 
-                WHEN LOWER(p.position_name) = 'president' THEN 1
-                WHEN LOWER(p.position_name) = 'vice president' THEN 2
-                WHEN LOWER(p.position_name) = 'senator' THEN 3
-                ELSE 99
-            END,
-            p.position_name,
-            vote_count DESC
-    ");
-    $stmt->execute([$election_id, $election_id, $election_id]);
-    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    foreach ($rows as $row) {
-        $pid = (int) $row['position_id'];
-        if (!isset($vote_tally[$pid])) {
-            $vote_tally[$pid] = [
-                'position_name' => $row['position_name'],
-                'total_votes' => 0,
-                'candidates' => []
-            ];
-        }
-        if (!empty($row['candidate_id'])) {
-            $vote_tally[$pid]['candidates'][] = [
-                'candidate_id' => (int) $row['candidate_id'],
-                'candidate_name' => $row['candidate_name'],
-                'year_level' => $row['year_level'],
-                'program_name' => $row['program_name'],
-                'party_name' => $row['party_name'],
-                'photo_url' => $row['photo_url'],
-                'vote_count' => (int) $row['vote_count'],
-                'percentage' => 0
-            ];
-            $vote_tally[$pid]['total_votes'] += (int) $row['vote_count'];
-        }
-    }
-
-    foreach ($vote_tally as $pid => $data) {
-        $total = $data['total_votes'];
-        foreach ($vote_tally[$pid]['candidates'] as $idx => $candidate) {
-            $vote_tally[$pid]['candidates'][$idx]['percentage'] = $total > 0 ? round(($candidate['vote_count'] / $total) * 100, 2) : 0;
-        }
-    }
+    $tallyData = get_election_tally($pdo, (int)$election_id);
+    $total_ballots = $tallyData['total_votes'];
+    $voter_turnout = $tallyData['voter_turnout'];
+    $vote_tally = $tallyData['vote_tally'];
 }
 ?>
 <!DOCTYPE html>
@@ -304,13 +226,13 @@ if ($election) {
                                 <div style="color:#475569;">No candidates for this position.</div>
                             <?php else: ?>
                                 <?php foreach ($position['candidates'] as $candidate):
-                                    $photo = studentTallyPhoto($candidate['photo_url'] ?? '');
+                                    $photo = asset_url($candidate['photo_url'] ?? 'uploads/default.png');
                                 ?>
                                     <div class="candidate">
                                         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                                             <div style="display:flex;align-items:center;gap:10px;">
                                                 <div style="width:40px;height:40px;border-radius:8px;overflow:hidden;background:#e2e8f0;">
-                                                    <img src="<?= htmlspecialchars($photo) ?>" alt="Candidate" style="width:100%;height:100%;object-fit:cover;" onerror="this.src='/uploads/default.png'">
+                                                    <img src="<?= e($photo) ?>" alt="Candidate" style="width:100%;height:100%;object-fit:cover;" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                                                 </div>
                                                 <div>
                                                     <div style="font-weight:700;color:var(--dark);"><?= htmlspecialchars($candidate['candidate_name']) ?></div>

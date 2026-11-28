@@ -1,25 +1,15 @@
 <?php
 require_once __DIR__ . '/../config/bootstrap.php';
+require_once __DIR__ . '/../lib/voting.php';
+require_once __DIR__ . '/../lib/tally.php';
 require_role(['admin', 'staff']);
-
-function tallyCandidatePhotoUrl($photo_url) {
-    if (empty($photo_url)) {
-        return '/uploads/default.png';
-    }
-    $trimmed = ltrim($photo_url);
-    if (stripos($trimmed, 'http://') === 0 || stripos($trimmed, 'https://') === 0 || strpos($trimmed, '//') === 0) {
-        return $trimmed;
-    }
-    return '/' . ltrim($trimmed, '/');
-}
 
 // Helper to get base64 image for print receipt
 function getBase64Image($path) {
     if (file_exists($path)) {
         $data = file_get_contents($path);
         $type = pathinfo($path, PATHINFO_EXTENSION);
-        // Handle jpg/jpeg
-        if ($type == 'jpg') $type = 'jpeg';
+        if ($type === 'jpg') $type = 'jpeg';
         return 'data:image/' . $type . ';base64,' . base64_encode($data);
     }
     return '';
@@ -28,206 +18,35 @@ function getBase64Image($path) {
 $cpsc_logo_base64 = getBase64Image(__DIR__ . '/cpsc logo2.png');
 $csg_logo_base64 = getBase64Image(__DIR__ . '/cpsc-csg.png');
 
-// Allow both admin and staff to view; if unauthenticated, redirect before output when possible
-$is_admin = isset($_SESSION["admin_id"]) && ($_SESSION["role"] ?? null) === "admin";
-$is_staff = isset($_SESSION["staff_id"]) && ($_SESSION["role"] ?? null) === "staff";
-
-if (!$is_admin && !$is_staff) {
-    if (!headers_sent()) {
-        header("Location: admin_login.php");
-        exit;
-    } else {
-        echo "<div class='alert alert-danger text-center'>Please log in to view the vote tally.</div>";
-        return;
-    }
-}
-
-// Get election_id from URL or use active election
-$election_id = isset($_GET['election_id']) ? intval($_GET['election_id']) : 0;
+// Get election_id from URL or use latest election
+$election_id = isset($_GET['election_id']) ? (int)$_GET['election_id'] : 0;
 
 // Get all elections for dropdown
-$elections = $pdo->query("SELECT * FROM election ORDER BY start_at DESC")->fetchAll();
+$elections = $pdo->query("SELECT * FROM election ORDER BY start_at DESC")->fetchAll(PDO::FETCH_ASSOC);
 
-// If no election selected but there are elections, use the first one
-if ($election_id == 0 && !empty($elections)) {
-    $election_id = $elections[0]['election_id'];
+if ($election_id === 0 && !empty($elections)) {
+    $election_id = (int)$elections[0]['election_id'];
 }
 
-// Fetch election details
-$election = null;
-if ($election_id > 0) {
-    $stmt = $pdo->prepare("SELECT * FROM election WHERE election_id = ?");
-    $stmt->execute([$election_id]);
-    $election = $stmt->fetch(PDO::FETCH_ASSOC);
+$tallyData = get_election_tally($pdo, $election_id);
+$election = $tallyData['election'];
+$election_status = $election ? election_status($election) : '';
+$vote_tally = $tallyData['vote_tally'];
+$total_votes = $tallyData['total_votes'];
+$total_students = $tallyData['eligible_students'];
+$voter_turnout = $tallyData['voter_turnout'];
+$winners = $election_status === 'completed' ? $tallyData['winners'] : [];
+$recent_votes = $tallyData['recent_votes'];
+
+$print_positions = [];
+foreach ($tallyData['winners'] as $pdata) {
+    $print_positions[] = [
+        'position_name' => $pdata['position_name'],
+        'candidates' => $pdata['winners'],
+    ];
 }
 
-// FIXED: Correct election status calculation using same logic as election.php
-$current_time = date('Y-m-d H:i:s');
-$election_status = '';
-if ($election) {
-    $start = $election['start_at'];
-    $end = $election['end_at'];
-    
-    // Use proper date comparison for time-based status (same as election.php)
-    if ($current_time >= $start && $current_time <= $end) {
-        $election_status = 'active';
-    } elseif ($current_time < $start) {
-        $election_status = 'upcoming';
-    } else {
-        $election_status = 'completed';
-    }
-}
-
-// Fetch vote tally data
-$vote_tally = [];
-$total_votes = 0;
-$total_students = 0;
-$voter_turnout = 0;
-$winners = []; // Array to store winners
-$print_positions = []; // for printing winners/leaders
-
-if ($election_id > 0) {
-    // Get total votes cast in this election
-    $stmt = $pdo->prepare("SELECT COUNT(DISTINCT ballot_id) as total FROM ballot WHERE election_id = ?");
-    $stmt->execute([$election_id]);
-    $total_votes = $stmt->fetch(PDO::FETCH_ASSOC)['total'];
-    
-    // Get total number of students (for turnout calculation)
-    $total_students = $pdo->query("SELECT COUNT(*) FROM student")->fetchColumn();
-    $voter_turnout = $total_students > 0 ? round(($total_votes / $total_students) * 100, 2) : 0;
-    
-    // Get votes per candidate per position
-    $stmt = $pdo->prepare("
-        SELECT 
-            p.position_id,
-            p.position_name,
-            c.candidate_id,
-            CONCAT(s.first_name, ' ', COALESCE(s.middle_name, ''), ' ', s.last_name) AS candidate_name,
-            s.year_level,
-            s.program_name,
-            pt.party_name,
-            pt.acronym,
-            c.photo_url,
-            COUNT(v.vote_id) AS vote_count
-        FROM positions p
-        LEFT JOIN candidate c ON p.position_id = c.position_id AND c.election_id = ? AND c.approved = 1
-        LEFT JOIN student s ON c.student_id = s.student_id
-        LEFT JOIN party pt ON c.party_id = pt.party_id
-        LEFT JOIN vote v ON c.candidate_id = v.candidate_id 
-            AND v.ballot_id IN (SELECT ballot_id FROM ballot WHERE election_id = ?)
-        WHERE p.position_id IN (SELECT DISTINCT position_id FROM candidate WHERE election_id = ?)
-        GROUP BY p.position_id, c.candidate_id
-        ORDER BY 
-            CASE 
-                WHEN LOWER(p.position_name) = 'president' THEN 1
-                WHEN LOWER(p.position_name) = 'vice president' THEN 2
-                WHEN LOWER(p.position_name) = 'senator' THEN 3
-                ELSE 99
-            END,
-            p.position_name,
-            vote_count DESC
-    ");
-    $stmt->execute([$election_id, $election_id, $election_id]);
-    $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    
-    // Organize data by position
-    foreach ($results as $row) {
-        $position_id = $row['position_id'];
-        if (!isset($vote_tally[$position_id])) {
-            $vote_tally[$position_id] = [
-                'position_name' => $row['position_name'],
-                'total_votes' => 0,
-                'candidates' => []
-            ];
-        }
-        
-        if ($row['candidate_id']) {
-            $vote_tally[$position_id]['candidates'][] = [
-                'candidate_id' => $row['candidate_id'],
-                'candidate_name' => $row['candidate_name'] ?? 'Unknown Candidate',
-                'year_level' => $row['year_level'],
-                'program_name' => $row['program_name'],
-                'party_name' => $row['party_name'],
-                'acronym' => $row['acronym'],
-                'photo_url' => $row['photo_url'],
-                'vote_count' => $row['vote_count'],
-                'percentage' => 0 // Will calculate after we have position total
-            ];
-            
-            $vote_tally[$position_id]['total_votes'] += $row['vote_count'];
-        }
-    }
-    
-    // Calculate percentages for each candidate
-    foreach ($vote_tally as $position_id => $position_data) {
-        $position_total = $position_data['total_votes'];
-        foreach ($vote_tally[$position_id]['candidates'] as $index => $candidate) {
-            $percentage = $position_total > 0 ? round(($candidate['vote_count'] / $position_total) * 100, 2) : 0;
-            $vote_tally[$position_id]['candidates'][$index]['percentage'] = $percentage;
-        }
-    }
-    
-    // NEW: Determine winners for completed elections
-    if ($election_status === 'completed') {
-        foreach ($vote_tally as $position_id => $position_data) {
-            if (!empty($position_data['candidates'])) {
-                // Find the maximum vote count for this position
-                $max_votes = max(array_column($position_data['candidates'], 'vote_count'));
-                
-                // Get all candidates with the maximum votes (in case of tie)
-                $position_winners = array_filter($position_data['candidates'], function($candidate) use ($max_votes) {
-                    return $candidate['vote_count'] == $max_votes;
-                });
-                
-                // Store winners for this position
-                $winners[$position_id] = [
-                    'position_name' => $position_data['position_name'],
-                    'winners' => array_values($position_winners)
-                ];
-            }
-        }
-        if (!empty($winners)) {
-            foreach ($winners as $pid => $pdata) {
-                $print_positions[] = [
-                    'position_name' => $pdata['position_name'],
-                    'candidates' => $pdata['winners']
-                ];
-            }
-        }
-    }
-    // If not completed or no winners yet, use current leaders for print
-    if (empty($print_positions) && !empty($vote_tally)) {
-        foreach ($vote_tally as $pid => $pdata) {
-            if (empty($pdata['candidates'])) {
-                continue;
-            }
-            $maxVotes = max(array_column($pdata['candidates'], 'vote_count'));
-            $leaders = array_values(array_filter($pdata['candidates'], function($c) use ($maxVotes) {
-                return $c['vote_count'] == $maxVotes;
-            }));
-            $print_positions[] = [
-                'position_name' => $pdata['position_name'],
-                'candidates' => $leaders
-            ];
-        }
-    }
-}
-
-// Get recent votes for the activity feed
-// Vote secrecy: only ballot timestamps are exposed - no voter names or IDs.
-$recent_votes = [];
-if ($election_id > 0) {
-    $stmt = $pdo->prepare("
-        SELECT 
-            b.submitted_at
-        FROM ballot b
-        WHERE b.election_id = ?
-        ORDER BY b.submitted_at DESC
-        LIMIT 10
-    ");
-    $stmt->execute([$election_id]);
-    $recent_votes = $stmt->fetchAll(PDO::FETCH_ASSOC);
-}
+$electionSelectBase = isset($_GET['page']) ? '?page=vote_tally&election_id=' : app_url('vote_tally.php?election_id=');
 ?>
 
 <!DOCTYPE html>
@@ -700,7 +519,7 @@ if ($election_id > 0) {
         <!-- Election Selector -->
         <div class="election-selector">
             <label for="electionSelect" class="form-label fw-bold">Select Election:</label>
-            <select id="electionSelect" class="form-select" onchange="if(this.value) window.location.href='vote_tally.php?election_id=' + this.value">
+            <select id="electionSelect" class="form-select" onchange="if(this.value) window.location.href=<?= e(json_encode($electionSelectBase)) ?> + this.value">
                 <option value="">-- Select an Election --</option>
                 <?php foreach ($elections as $e): 
                     // FIXED: Use correct status calculation (same as election.php)
@@ -865,7 +684,7 @@ if ($election_id > 0) {
                                     $initials .= strtoupper(substr(trim($part), 0, 1));
                                 }
                             }
-                            $photo = tallyCandidatePhotoUrl($candidate['photo_url'] ?? '');
+                            $photo = asset_url($candidate['photo_url'] ?? 'uploads/default.png');
                         ?>
                             <div class="candidate-row <?= $is_leading ? 'leading' : '' ?>" id="candidate_<?= $candidate['candidate_id'] ?>">
                                 <div class="row align-items-center">
@@ -873,7 +692,7 @@ if ($election_id > 0) {
                                         <div class="candidate-info">
                                             <div class="candidate-avatar">
                                                 <?php if (!empty($candidate['photo_url'])): ?>
-                                                    <img src="<?= htmlspecialchars($photo) ?>" alt="Candidate Photo" onerror="this.src='/uploads/default.png'">
+                                                    <img src="<?= e($photo) ?>" alt="Candidate Photo" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                                                 <?php else: ?>
                                                     <?= $initials ?>
                                                 <?php endif; ?>
@@ -952,7 +771,7 @@ if ($election_id > 0) {
                                         $initials .= strtoupper(substr(trim($part), 0, 1));
                                     }
                                 }
-                                $winner_photo = tallyCandidatePhotoUrl($winner['photo_url'] ?? '');
+                                $winner_photo = asset_url($winner['photo_url'] ?? 'uploads/default.png');
                             ?>
                                 <div class="winner-card">
                                     <div class="row align-items-center">
@@ -960,7 +779,7 @@ if ($election_id > 0) {
                                             <div class="candidate-info">
                                                 <div class="candidate-avatar winner-avatar">
                                                     <?php if (!empty($winner['photo_url'])): ?>
-                                                        <img src="<?= htmlspecialchars($winner_photo) ?>" alt="Candidate Photo" onerror="this.src='/uploads/default.png'">
+                                                        <img src="<?= e($winner_photo) ?>" alt="Candidate Photo" onerror="this.src='<?= e(asset_url('uploads/default.png')) ?>'">
                                                     <?php else: ?>
                                                         <?= $initials ?>
                                                     <?php endif; ?>
@@ -1032,35 +851,7 @@ if ($election_id > 0) {
                         </div>
                     <?php endforeach; ?>
                 </div>
-                
-                <!-- Hidden receipt content for COMELEC-style print -->
-                <div id="winnersReceipt" style="display:none;">
-                    <div class="receipt">
-                        <div class="header">
-                            <h3>COMELEC Official Winners</h3>
-                            <div style="font-size:12px;">
-                                Election: <?= htmlspecialchars($election['name'] ?? '') ?><br>
-                                Period: <?= isset($election['start_at']) ? date('M j, Y g:i A', strtotime($election['start_at'])) : '' ?>
-                                - <?= isset($election['end_at']) ? date('M j, Y g:i A', strtotime($election['end_at'])) : '' ?><br>
-                                Printed: <?= date('M j, Y g:i A') ?>
-                            </div>
-                        </div>
-                        <?php foreach ($winners as $position_id => $position_data): ?>
-                            <div class="position" style="margin-bottom:10px;">
-                                <h4 style="margin:0 0 4px 0; font-size:14px;"><?= htmlspecialchars($position_data['position_name']) ?></h4>
-                                <?php foreach ($position_data['winners'] as $winner): ?>
-                                    <div class="winner-line" style="font-size:13px; display:flex; justify-content:space-between;">
-                                        <span class="name"><strong><?= htmlspecialchars($winner['candidate_name']) ?></strong><?php if (!empty($winner['party_name'])): ?> (<?= htmlspecialchars($winner['party_name']) ?>)<?php endif; ?></span>
-                                        <span class="votes"><?= $winner['vote_count'] ?> votes</span>
-                                    </div>
-                                <?php endforeach; ?>
-                            </div>
-                        <?php endforeach; ?>
-                    </div>
-                </div>
             </div>
-            
-            <div id="winnersReceipt" style="display:none;"></div>
         <?php endif; ?>
             
         <?php else: ?>
@@ -1077,14 +868,21 @@ if ($election_id > 0) {
         let autoRefreshInterval;
         const refreshInterval = 10000; // 10 seconds
         let isUpdating = false;
+        const liveTallyEndpoint = <?= json_encode(app_url('get_live_tally.php')) ?>;
         window.printPositions = <?php echo json_encode($print_positions ?? []); ?>;
+
+        function escapeHtml(value) {
+            const div = document.createElement('div');
+            div.textContent = value == null ? '' : String(value);
+            return div.innerHTML;
+        }
         
         // Function to update the vote tally
         function updateVoteTally() {
             if (isUpdating) return;
             
             isUpdating = true;
-            const electionId = <?= $election_id ?>;
+            const electionId = <?= (int)$election_id ?>;
             if (!electionId) {
                 isUpdating = false;
                 return;
@@ -1092,7 +890,7 @@ if ($election_id > 0) {
             
             document.getElementById('refreshStatus').innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Updating...';
             
-            fetch(`get_live_tally.php?election_id=${electionId}&t=${new Date().getTime()}`)
+            fetch(`${liveTallyEndpoint}?election_id=${electionId}&t=${new Date().getTime()}`)
                 .then(response => {
                     if (!response.ok) {
                         throw new Error('Network response was not ok');
@@ -1263,8 +1061,8 @@ if ($election_id > 0) {
                         <h2 style="font-size: 18pt; margin: 0; line-height: 1.2;">COMMISSION ON ELECTIONS</h2>
                         <h3 style="font-size: 14pt; margin: 5px 0 10px 0; font-weight: normal;">OFFICIAL CERTIFICATE OF CANVASS</h3>
                         <div class="election-meta" style="font-size: 11pt;">
-                            <strong>Election Event:</strong> ${metaName}<br>
-                            <strong>Date:</strong> ${metaStart} to ${metaEnd}
+                            <strong>Election Event:</strong> ${escapeHtml(metaName)}<br>
+                            <strong>Date:</strong> ${escapeHtml(metaStart)} to ${escapeHtml(metaEnd)}
                         </div>
                     </div>
                     <div style="position: absolute; right: 0; top: 0;">
@@ -1282,7 +1080,7 @@ if ($election_id > 0) {
             data.forEach(pp => {
                 html += `
                     <div class="position-group">
-                        <div class="position-title">${pp.position_name}</div>
+                        <div class="position-title">${escapeHtml(pp.position_name)}</div>
                         <table class="results-table">
                             <thead>
                                 <tr>
@@ -1300,9 +1098,9 @@ if ($election_id > 0) {
                 (pp.candidates || []).forEach(c => {
                     html += `
                         <tr>
-                            <td><strong>${c.candidate_name}</strong></td>
-                            <td>${c.party_name || 'Independent'}</td>
-                            <td style="text-align: right;">${c.vote_count}</td>
+                            <td><strong>${escapeHtml(c.candidate_name)}</strong></td>
+                            <td>${escapeHtml(c.party_name || 'Independent')}</td>
+                            <td style="text-align: right;">${Number(c.vote_count) || 0}</td>
                         </tr>
                     `;
                 });
@@ -1318,7 +1116,7 @@ if ($election_id > 0) {
                 </div>
 
                 <div class="footer-certification">
-                    <p>IN WITNESS WHEREOF, we have hereunto set our hands this <u>${new Date().toLocaleDateString()}</u> at <u>Taguig City, Philippines</u>.</p>
+                    <p>IN WITNESS WHEREOF, we have hereunto set our hands this <u>${new Date().toLocaleDateString()}</u> at <u>Balbagon, Mambajao, Camiguin, Philippines</u>.</p>
                 </div>
 
                 <div class="signatories">
@@ -1423,9 +1221,6 @@ if ($election_id > 0) {
         // Initialize
         document.addEventListener('DOMContentLoaded', function() {
             startAutoRefresh();
-            
-            // Add click handler for manual refresh
-            document.querySelector('.refresh-btn').addEventListener('click', updateVoteTally);
         });
         
         // Clean up on page unload
