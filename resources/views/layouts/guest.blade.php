@@ -10,32 +10,43 @@
   <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}">
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
   <div class="guest-shell">
     <header class="guest-header">
-      <a href="{{ route('home') }}" class="guest-brand">
-        <img src="{{ asset('cpsc logo2.png') }}" alt="Camiguin Polytechnic State College Logo">
-        <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC Central Student Government Logo">
-        <div>
-          <div class="brand-title">CPSC Central Student Government</div>
-          <div class="brand-sub">Electronic Voting System · Balbagon, Mambajao, Camiguin</div>
-        </div>
-      </a>
-      <nav class="guest-nav" aria-label="Portal Navigation">
-        <a href="{{ route('student.login') }}" class="btn btn-ghost-light btn-sm">Student Login</a>
-        <a href="{{ route('student.signup') }}" class="btn btn-gold btn-sm">Register</a>
-        <a href="{{ route('staff.login') }}" class="btn btn-ghost-light btn-sm">Admin / Staff</a>
-      </nav>
+      <div class="guest-header-inner">
+        <a href="{{ route('home') }}" class="guest-brand">
+          <div class="guest-brand-logos">
+            <img src="{{ asset('cpsc logo2.png') }}" alt="Camiguin Polytechnic State College Logo" width="38" height="38">
+            <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC Central Student Government Logo" width="38" height="38">
+          </div>
+          <div>
+            <div class="brand-title">CPSC Central Student Government</div>
+            <div class="brand-sub">Electronic Voting System · Balbagon, Mambajao, Camiguin</div>
+          </div>
+        </a>
+        <nav class="guest-nav" aria-label="Portal Navigation">
+          <a href="{{ route('student.login') }}" class="btn btn-sm {{ request()->routeIs('student.login') ? 'btn-light' : 'btn-ghost-light' }}">Student Login</a>
+          <a href="{{ route('student.signup') }}" class="btn btn-sm {{ request()->routeIs('student.signup') ? 'btn-light' : 'btn-gold' }}">Register</a>
+          <a href="{{ route('staff.login') }}" class="btn btn-sm {{ request()->routeIs('staff.login') ? 'btn-light' : 'btn-ghost-light' }}">Officials</a>
+        </nav>
+      </div>
     </header>
 
-    <main class="guest-main">
+    <main class="guest-main" id="main-content">
       @if (session('status'))
-        <div class="alert alert-success" role="status">{{ session('status') }}</div>
+        <div class="alert alert-success" role="status">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <div class="alert-body">{{ session('status') }}</div>
+        </div>
       @endif
       @if ($errors->any())
         <div class="alert alert-danger" role="alert">
-          @foreach ($errors->all() as $error)
-            <div>{{ $error }}</div>
-          @endforeach
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <div class="alert-body">
+            @foreach ($errors->all() as $error)
+              <div>{{ $error }}</div>
+            @endforeach
+          </div>
         </div>
       @endif
 
@@ -43,7 +54,10 @@
     </main>
 
     <footer class="guest-footer">
-      Camiguin Polytechnic State College · Central Student Government Commission on Elections · Balbagon, Mambajao, Camiguin
+      <div class="guest-footer-inner">
+        <span>Camiguin Polytechnic State College · Central Student Government Commission on Elections</span>
+        <span>Balbagon, Mambajao, Camiguin</span>
+      </div>
     </footer>
   </div>
 </body>

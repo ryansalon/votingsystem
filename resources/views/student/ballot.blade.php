@@ -5,11 +5,14 @@
 
 @section('content')
   @if ($errorNotice)
-    <div class="alert alert-warning">{{ $errorNotice }}</div>
+    <div class="alert alert-warning" role="alert">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      <div class="alert-body">{{ $errorNotice }}</div>
+    </div>
   @endif
 
   @if ($elections->isNotEmpty())
-    <form method="GET" action="{{ route('student.ballot') }}" class="panel no-print" style="display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap;">
+    <form method="GET" action="{{ route('student.ballot') }}" class="panel no-print" style="display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; padding:16px 20px;">
       <div style="flex:1; min-width:240px;">
         <label for="electionSelect" class="form-label">Election</label>
         <select id="electionSelect" name="election_id" class="form-control">
@@ -27,19 +30,36 @@
   @if ($receipt)
     <section class="panel" id="ballotReceipt">
       <div class="panel-header">
-        <h2>Ballot Recorded Successfully</h2>
+        <div>
+          <h2>Ballot Recorded Successfully</h2>
+          <p class="panel-sub">{{ $receipt['election_name'] }} · Camiguin Polytechnic State College CSG</p>
+        </div>
         <span class="badge badge-active">Confirmed</span>
       </div>
+
       <p style="margin-top:0;">
-        Thank you for participating in <strong>{{ $receipt['election_name'] }}</strong>. Your choices have been recorded anonymously.
+        Thank you for participating. Your secret ballot has been verified and sealed in the election count.
       </p>
-      <div class="grid-3" style="margin:16px 0; padding:14px; background:var(--cpsc-canvas); border:1px solid var(--cpsc-border); border-radius:10px; font-size:0.9rem;">
-        <div><span class="stat-label">Confirmation Code</span><div class="tabular" style="font-weight:700; font-family:monospace;">{{ $receipt['receipt_code'] }}</div></div>
-        <div><span class="stat-label">Positions Completed</span><div class="tabular" style="font-weight:700;">{{ $receipt['positions_filled'] }}</div></div>
-        <div><span class="stat-label">Submitted At</span><div style="font-weight:700;">{{ \Illuminate\Support\Carbon::parse($receipt['submitted_at'])->format('M j, Y g:i A') }}</div></div>
+
+      <div class="receipt-ticket">
+        <dl class="meta-grid" style="margin:0; background:transparent; border:0; padding:0; grid-template-columns:repeat(3, minmax(0, 1fr));">
+          <div class="meta-item">
+            <dt>Confirmation Code</dt>
+            <dd class="receipt-code tabular">{{ $receipt['receipt_code'] }}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Positions Completed</dt>
+            <dd class="tabular">{{ $receipt['positions_filled'] }}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Submitted At</dt>
+            <dd class="tabular">{{ \Illuminate\Support\Carbon::parse($receipt['submitted_at'])->format('M j, Y · g:i A') }}</dd>
+          </div>
+        </dl>
       </div>
-      <p class="form-hint">To protect ballot secrecy and prevent voter coercion, individual candidate selections are intentionally not printed on receipts.</p>
-      <div class="no-print" style="display:flex; gap:10px; margin-top:16px; flex-wrap:wrap;">
+
+      <p class="form-hint">To protect ballot secrecy and prevent voter coercion, individual candidate selections are intentionally never printed on receipts.</p>
+      <div class="no-print" style="display:flex; gap:10px; margin-top:18px; flex-wrap:wrap;">
         <button type="button" class="btn btn-secondary" onclick="window.print()">Print Confirmation</button>
         <a href="{{ route('student.tally', ['election_id' => $electionId]) }}" class="btn btn-primary">View Live Tally</a>
         <a href="{{ route('student.dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
@@ -51,8 +71,8 @@
         <h2>Your Ballot Has Been Counted</h2>
         <span class="badge badge-active">Recorded</span>
       </div>
-      <p style="margin-top:0; color:var(--cpsc-muted);">
-        You submitted your secret ballot for <strong>{{ $election->name }}</strong> on {{ $existingBallot->submitted_at->format('M j, Y g:i A') }}. Each student may vote once per election.
+      <p class="text-muted" style="margin-top:0;">
+        You submitted your secret ballot for <strong>{{ $election->name }}</strong> on {{ $existingBallot->submitted_at->format('M j, Y \a\t g:i A') }}. Each student may vote once per election.
       </p>
       <div style="display:flex; gap:10px; flex-wrap:wrap;">
         @if ($electionStatus === 'active')
@@ -68,28 +88,41 @@
       <div class="panel-header">
         <div>
           <h2 style="margin-bottom:4px;">{{ $election->name }}</h2>
-          <div style="font-size:0.86rem; color:var(--cpsc-muted);">
-            {{ $election->start_at->format('M j, Y g:i A') }} to {{ $election->end_at->format('M j, Y g:i A') }} · Eligible for {{ $student->institute_name }}
+          <div class="text-muted tabular" style="font-size:0.85rem;">
+            {{ $election->start_at->format('M j, Y g:i A') }} – {{ $election->end_at->format('M j, Y g:i A') }} · Eligible for {{ $student->institute_name }}
           </div>
         </div>
-        <span class="badge badge-{{ $electionStatus }}">{{ ucfirst($electionStatus) }}</span>
+        <span class="badge badge-{{ $electionStatus }}">
+          @if ($electionStatus === 'active') <span class="live-dot" aria-hidden="true"></span> @endif
+          {{ ucfirst($electionStatus) }}
+        </span>
       </div>
       @if ($electionStatus === 'upcoming')
-        <div class="alert alert-info" style="margin-bottom:0;">Voting has not started yet. You can preview the ballot below; submission unlocks on {{ $election->start_at->format('M j, Y g:i A') }}.</div>
+        <div class="alert alert-info" style="margin-bottom:0;">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <div class="alert-body">Voting has not started yet. You can preview the ballot below; submission unlocks on {{ $election->start_at->format('M j, Y g:i A') }}.</div>
+        </div>
       @elseif ($electionStatus === 'completed')
-        <div class="alert alert-warning" style="margin-bottom:0;">This election has ended. <a href="{{ route('student.results', ['election_id' => $election->election_id]) }}">View official results</a>.</div>
+        <div class="alert alert-warning" style="margin-bottom:0;">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <div class="alert-body">This election has ended. <a href="{{ route('student.results', ['election_id' => $election->election_id]) }}">View official results</a>.</div>
+        </div>
       @else
-        <p style="margin:0; font-size:0.88rem; color:var(--cpsc-muted);">Select one candidate for each position below, then click <strong>Review &amp; Submit Ballot</strong> to verify your choices before final submission. Submitted ballots cannot be changed.</p>
+        <p class="text-muted" style="margin:0; font-size:0.89rem;">Select one candidate for each position below, then click <strong>Review &amp; Submit Ballot</strong> to verify your choices before final submission. Submitted ballots cannot be edited.</p>
       @endif
     </section>
 
     @if (empty($positions))
-      <div class="alert alert-info">No approved candidates are currently listed for your eligible races.</div>
+      <div class="alert alert-info">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        <div class="alert-body">No approved candidates are currently listed for your eligible races.</div>
+      </div>
     @else
       @if ($electionStatus === 'active')
         <div class="ballot-progress no-print" aria-live="polite">
-          <strong id="progressLabel" class="tabular">0 of {{ count($positions) }} positions selected</strong>
+          <strong id="progressLabel" class="tabular" style="font-size:0.88rem;">0 of {{ count($positions) }} positions selected</strong>
           <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+          <a href="#ballotSubmitRow" id="jumpReviewLink" class="btn btn-primary btn-sm" style="display:none;">Review Ballot</a>
         </div>
       @endif
 
@@ -98,9 +131,16 @@
         <input type="hidden" name="election_id" value="{{ $election->election_id }}">
 
         @foreach ($positions as $pos)
-          @php $cands = $candidatesByPosition[$pos['position_id']] ?? []; @endphp
+          @php
+            $cands = $candidatesByPosition[$pos['position_id']] ?? [];
+            $isCampusWide = in_array(strtolower(trim($pos['position_name'])), \App\Services\BallotService::CAMPUS_WIDE_POSITIONS, true);
+          @endphp
           <fieldset class="race-group" data-race-name="{{ $pos['position_name'] }}">
             <legend>{{ $pos['position_name'] }}</legend>
+            <div class="race-meta">
+              <span>{{ $isCampusWide ? 'Campus-Wide Executive Race' : $student->institute_name . ' Race' }}</span>
+              <span class="badge badge-muted">Select 1</span>
+            </div>
             @foreach ($cands as $cand)
               <label class="candidate-choice" for="cand_{{ $cand->candidate_id }}">
                 <input
@@ -112,15 +152,21 @@
                   data-party-name="{{ $cand->party?->party_name ?? 'Independent' }}"
                   {{ $electionStatus === 'active' ? 'required' : 'disabled' }}
                 >
-                <img src="{{ $cand->resolvedPhotoUrl() }}" alt="{{ $cand->student?->full_name }}" class="avatar" onerror="this.src='{{ asset('uploads/default.png') }}'">
-                <div style="flex:1;">
-                  <div style="font-weight:700; font-size:1rem;">{{ $cand->student?->full_name }}</div>
-                  <div style="font-size:0.84rem; color:var(--cpsc-forest); font-weight:600;">
+                <img src="{{ $cand->resolvedPhotoUrl() }}" alt="{{ $cand->student?->full_name }}" class="avatar" width="52" height="52" onerror="this.src='{{ asset('uploads/default.png') }}'">
+                <div style="flex:1; min-width:0;">
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                    <span style="font-weight:700; font-size:1rem;">{{ $cand->student?->full_name }}</span>
+                    <span class="candidate-selected-pill">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                      Selected
+                    </span>
+                  </div>
+                  <div style="font-size:0.84rem; color:var(--cpsc-forest); font-weight:600; margin-top:2px;">
                     {{ $cand->party?->party_name ?? 'Independent' }}
                     @if ($cand->party?->acronym) ({{ $cand->party->acronym }}) @endif
                   </div>
                   @if ($cand->platform_text)
-                    <p style="margin:6px 0 0; font-size:0.86rem; color:var(--cpsc-muted);">{{ $cand->platform_text }}</p>
+                    <p class="text-muted" style="margin:6px 0 0; font-size:0.86rem;">{{ $cand->platform_text }}</p>
                   @endif
                 </div>
               </label>
@@ -129,8 +175,9 @@
         @endforeach
 
         @if ($electionStatus === 'active')
-          <div style="display:flex; justify-content:flex-end; gap:12px;">
-            <button type="button" id="openReviewBtn" class="btn btn-primary">Review &amp; Submit Ballot</button>
+          <div id="ballotSubmitRow" class="panel" style="display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; padding:18px 22px;">
+            <span class="text-muted" style="font-size:0.88rem;">Double-check all selections in the confirmation summary before casting.</span>
+            <button type="button" id="openReviewBtn" class="btn btn-primary btn-lg">Review &amp; Submit Ballot</button>
           </div>
         @endif
       </form>
@@ -142,7 +189,7 @@
             <button type="button" class="btn btn-secondary btn-sm" id="closeReviewBtn" aria-label="Close review dialog">Close</button>
           </div>
           <div class="dialog-body">
-            <p style="margin-top:0; font-size:0.9rem; color:var(--cpsc-muted);">Please verify each selection below. Once submitted, your ballot is final and cannot be edited.</p>
+            <p class="text-muted" style="margin-top:0; font-size:0.9rem;">Please verify each selection below. Once submitted, your ballot is final and cannot be changed.</p>
             <div id="reviewSummary"></div>
           </div>
           <div class="dialog-foot">
@@ -157,13 +204,18 @@
             const totalRaces = {{ count($positions) }};
             const progressLabel = document.getElementById('progressLabel');
             const progressFill = document.getElementById('progressFill');
+            const jumpLink = document.getElementById('jumpReviewLink');
             const dialog = document.getElementById('reviewDialog');
             const summary = document.getElementById('reviewSummary');
+            const confirmBtn = document.getElementById('confirmSubmitBtn');
 
             function updateProgress() {
               const checked = form.querySelectorAll('input[type="radio"]:checked').length;
               progressLabel.textContent = `${checked} of ${totalRaces} positions selected`;
               progressFill.style.width = totalRaces > 0 ? `${Math.round((checked / totalRaces) * 100)}%` : '0%';
+              if (jumpLink) {
+                jumpLink.style.display = (totalRaces > 0 && checked === totalRaces) ? 'inline-flex' : 'none';
+              }
             }
 
             form.addEventListener('change', updateProgress);
@@ -178,9 +230,9 @@
                 const raceName = fs.getAttribute('data-race-name') || '';
                 const picked = fs.querySelector('input[type="radio"]:checked');
                 const row = document.createElement('div');
-                row.style.cssText = 'padding:10px 0; border-bottom:1px solid #e8efeb; display:flex; justify-content:space-between; gap:12px;';
+                row.className = 'list-row';
                 const left = document.createElement('span');
-                left.style.color = '#4b6159';
+                left.className = 'text-muted';
                 left.textContent = raceName;
                 const right = document.createElement('strong');
                 right.textContent = picked ? `${picked.dataset.candidateName} (${picked.dataset.partyName})` : 'Not selected';
@@ -192,7 +244,9 @@
 
             document.getElementById('closeReviewBtn').addEventListener('click', () => dialog.close());
             document.getElementById('editBallotBtn').addEventListener('click', () => dialog.close());
-            document.getElementById('confirmSubmitBtn').addEventListener('click', () => {
+            confirmBtn.addEventListener('click', () => {
+              confirmBtn.disabled = true;
+              confirmBtn.textContent = 'Submitting Ballot...';
               dialog.close();
               form.requestSubmit();
             });
@@ -201,6 +255,9 @@
       @endif
     @endif
   @else
-    <div class="alert alert-info">No elections are available for your registered term ({{ $student->school_year }}, {{ $student->semester }} Semester).</div>
+    <div class="alert alert-info">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+      <div class="alert-body">No elections are available for your registered term ({{ $student->school_year }}, {{ $student->semester }} Semester).</div>
+    </div>
   @endif
 @endsection

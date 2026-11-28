@@ -32,21 +32,21 @@
     <section class="panel">
       <div class="panel-header">
         <h2>{{ $tally['election']->name }}</h2>
-        <span class="badge badge-active">Active</span>
+        <span class="badge badge-active"><span class="live-dot" aria-hidden="true"></span>Active</span>
       </div>
       @forelse ($tally['vote_tally'] as $pos)
-        <div style="margin-bottom:20px;">
+        <div style="margin-bottom:22px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <h3 style="margin:0; font-size:1.05rem;">{{ $pos['position_name'] }}</h3>
+            <h3 style="margin:0; font-size:1.06rem;">{{ $pos['position_name'] }}</h3>
             @if ($pos['is_draw']) <span class="badge badge-warning">Tied</span> @endif
           </div>
-          @foreach ($pos['candidates'] as $c)
-            <div style="padding:10px 0; border-top:1px solid #e8efeb;">
-              <div style="display:flex; justify-content:space-between;">
-                <div><strong>{{ $c['candidate_name'] }}</strong> <span style="font-size:0.82rem; color:var(--cpsc-muted);">· {{ $c['party_name'] ?? 'Independent' }}</span></div>
+          @foreach ($pos['candidates'] as $idx => $c)
+            <div style="padding:10px 0; border-top:1px solid var(--cpsc-divider);">
+              <div style="display:flex; justify-content:space-between; gap:10px;">
+                <div><strong>{{ $c['candidate_name'] }}</strong> <span class="text-muted" style="font-size:0.82rem;">· {{ $c['party_name'] ?? 'Independent' }}</span></div>
                 <div class="tabular"><strong>{{ $c['vote_count'] }}</strong> ({{ $c['percentage'] }}%)</div>
               </div>
-              <div class="tally-bar"><span style="width: {{ $c['percentage'] }}%;"></span></div>
+              <div class="tally-bar {{ $idx === 0 && $c['vote_count'] > 0 ? 'tally-bar-leader' : 'tally-bar-runner' }}"><span style="width: {{ $c['percentage'] }}%;"></span></div>
             </div>
           @endforeach
         </div>
