@@ -200,12 +200,12 @@ class ApprovalAndTallyTest extends TestCase
         $this->assertSame(0.0, $before['voter_turnout']);
         $this->assertEmpty($before['winners']);
 
-        // Cast 1 vote for c1 -> 50% turnout and c1 declared sole winner
+        // Cast 1 vote for c1 -> 50% turnout and c1 declared sole winner (split-ledger: no student_id on ballot)
         $b1 = Ballot::query()->create([
             'election_id' => $election->election_id,
-            'student_id' => $s1->student_id,
             'submitted_at' => now(),
             'signature_hash' => hash('sha256', 'test-sig-1'),
+            'receipt_code' => 'TESTCODE0001',
         ]);
         Vote::query()->create([
             'ballot_id' => $b1->ballot_id,

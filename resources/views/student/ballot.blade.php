@@ -58,29 +58,38 @@
         </dl>
       </div>
 
-      <p class="form-hint">To protect ballot secrecy and prevent voter coercion, individual candidate selections are intentionally never printed on receipts.</p>
-      <div class="no-print" style="display:flex; gap:10px; margin-top:18px; flex-wrap:wrap;">
+      <p class="form-hint">To protect ballot secrecy and prevent voter coercion, individual candidate selections are intentionally never printed on receipts and no link exists between your Student ID and this ballot.</p>
+      <div class="no-print" style="display:flex; gap:10px; margin-top:18px; flex-wrap:wrap; align-items:center;">
         <button type="button" class="btn btn-secondary" onclick="window.print()">Print Confirmation</button>
-        <a href="{{ route('student.tally', ['election_id' => $electionId]) }}" class="btn btn-primary">View Live Tally</a>
+        <a href="{{ route('receipt.verify', ['code' => $receipt['receipt_code']]) }}" class="btn btn-secondary">Verify Receipt</a>
+        <a href="{{ route('student.tally', ['election_id' => $electionId]) }}" class="btn btn-primary">View Live Turnout</a>
         <a href="{{ route('student.dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+        <form method="POST" action="{{ route('student.logout') }}" style="margin-left:auto;">
+          @csrf
+          <button type="submit" class="btn btn-danger">Sign Out Now (Shared Computer)</button>
+        </form>
       </div>
     </section>
-  @elseif ($existingBallot)
+  @elseif ($existingParticipation)
     <section class="panel">
       <div class="panel-header">
         <h2>Your Ballot Has Been Counted</h2>
         <span class="badge badge-active">Recorded</span>
       </div>
       <p class="text-muted" style="margin-top:0;">
-        You submitted your secret ballot for <strong>{{ $election->name }}</strong> on {{ $existingBallot->submitted_at->format('M j, Y \a\t g:i A') }}. Each student may vote once per election.
+        Your participation in <strong>{{ $election->name }}</strong> was recorded on {{ $existingParticipation->voted_at->format('M j, Y \a\t g:i A') }}. Your anonymous ballot is sealed separately from your voter record. Each student may vote once per election.
       </p>
-      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
         @if ($electionStatus === 'active')
-          <a href="{{ route('student.tally', ['election_id' => $electionId]) }}" class="btn btn-primary">View Live Tally</a>
+          <a href="{{ route('student.tally', ['election_id' => $electionId]) }}" class="btn btn-primary">View Live Turnout</a>
         @else
           <a href="{{ route('student.results', ['election_id' => $electionId]) }}" class="btn btn-primary">View Official Results</a>
         @endif
         <a href="{{ route('student.dashboard') }}" class="btn btn-secondary">Back to Dashboard</a>
+        <form method="POST" action="{{ route('student.logout') }}" style="margin-left:auto;">
+          @csrf
+          <button type="submit" class="btn btn-danger btn-sm">Sign Out (Shared Computer)</button>
+        </form>
       </div>
     </section>
   @elseif ($election)
@@ -97,6 +106,29 @@
           {{ ucfirst($electionStatus) }}
         </span>
       </div>
+      @if ($electionStatus === 'active')
+        <div class="tabular" style="font-size:0.84rem; font-weight:600; color:var(--cpsc-forest); margin:-8px 0 12px;" data-countdown="{{ $election->end_at->toIso8601String() }}">
+          Closes {{ $election->end_at->format('M j, Y g:i A') }}
+        </div>
+        <script>
+          (function () {
+            const el = document.querySelector('[data-countdown]');
+            if (!el) return;
+            const endMs = Date.parse(el.getAttribute('data-countdown'));
+            function tick() {
+              const diff = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+              if (diff <= 0) { el.textContent = 'Polling window has ended'; return; }
+              const d = Math.floor(diff / 86400);
+              const h = Math.floor((diff % 86400) / 3600);
+              const m = Math.floor((diff % 3600) / 60);
+              const s = diff % 60;
+              el.textContent = 'Time remaining: ' + (d > 0 ? d + 'd ' : '') + String(h).padStart(2, '0') + 'h ' + String(m).padStart(2, '0') + 'm ' + String(s).padStart(2, '0') + 's';
+            }
+            tick();
+            setInterval(tick, 1000);
+          })();
+        </script>
+      @endif
       @if ($electionStatus === 'upcoming')
         <div class="alert alert-info" style="margin-bottom:0;">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>

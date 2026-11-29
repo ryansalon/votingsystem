@@ -5,6 +5,10 @@
 @section('content')
   <section class="civic-hero">
     <div>
+      <div class="auth-seal-row" style="margin-bottom:16px;">
+        <img src="{{ asset('cpsc logo2.png') }}" alt="Camiguin Polytechnic State College Logo" width="54" height="54" style="width:54px; height:54px;">
+        <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC Central Student Government Logo" width="54" height="54" style="width:54px; height:54px;">
+      </div>
       <h1>Camiguin Polytechnic State College Student Elections</h1>
       <p class="civic-hero-lead">
         Cast your official Central Student Government ballot securely online. Every verified student receives one secret, server-validated ballot per active election term.

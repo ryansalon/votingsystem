@@ -130,7 +130,17 @@ class ApprovalService
             });
 
             if ($result['ok']) {
-                $this->notifyStaff($result['request'], 'approved');
+                $req = $result['request'];
+                if (in_array($req->target_table, ['candidate', 'party', 'election'], true)) {
+                    BallotService::forgetBallotCache();
+                    $data = $req->decodedData();
+                    if (!empty($data['election_id'])) {
+                        TallyService::forgetCache((int)$data['election_id']);
+                    } elseif ($req->target_table === 'election' && $req->target_id) {
+                        TallyService::forgetCache((int)$req->target_id);
+                    }
+                }
+                $this->notifyStaff($req, 'approved');
                 return ['ok' => true, 'message' => 'Request approved successfully.'];
             }
 
@@ -196,10 +206,13 @@ class ApprovalService
                     return 'Student is already a candidate in this election.';
                 }
 
-                $sSy = (string)(Student::query()->where('student_id', $studentId)->value('school_year') ?? '');
-                $eSy = (string)(Election::query()->where('election_id', $electionId)->value('school_year') ?? '');
-                if ($sSy === '' || $eSy === '' || $sSy !== $eSy) {
-                    return 'Student school year does not match election school year.';
+                $studentRow = Student::query()->where('student_id', $studentId)->first(['school_year', 'semester', 'status']);
+                $electionRow = Election::query()->where('election_id', $electionId)->first(['school_year', 'semester']);
+                if (!$studentRow || !$electionRow || $studentRow->school_year !== $electionRow->school_year || $studentRow->semester !== $electionRow->semester) {
+                    return 'Student term (school year and semester) does not match election term.';
+                }
+                if ($studentRow->status !== 'active') {
+                    return 'Only active students may be promoted as candidates.';
                 }
             }
 

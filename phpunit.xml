@@ -30,6 +30,9 @@
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>
+        <env name="TALLY_CACHE_ACTIVE_TTL" value="0"/>
+        <env name="TALLY_CACHE_CLOSED_TTL" value="0"/>
+        <env name="BALLOT_CACHE_TTL" value="0"/>
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>

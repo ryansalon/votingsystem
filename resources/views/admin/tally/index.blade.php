@@ -113,9 +113,9 @@
             Certified true and correct canvass of votes cast at Camiguin Polytechnic State College, Balbagon, Mambajao, Camiguin, Philippines on {{ now()->format('F j, Y') }}.
           </p>
           <div class="grid-3" style="margin-top:38px; text-align:center; font-size:0.84rem;">
-            <div><div style="border-top:1px solid #10231c; padding-top:6px;">Chairperson, Board of Canvassers</div></div>
-            <div><div style="border-top:1px solid #10231c; padding-top:6px;">Member, Board of Canvassers</div></div>
-            <div><div style="border-top:1px solid #10231c; padding-top:6px;">Member, Board of Canvassers</div></div>
+            <div><div style="border-top:1px solid var(--cpsc-ink); padding-top:6px;">Chairperson, Board of Canvassers</div></div>
+            <div><div style="border-top:1px solid var(--cpsc-ink); padding-top:6px;">Member, Board of Canvassers</div></div>
+            <div><div style="border-top:1px solid var(--cpsc-ink); padding-top:6px;">Member, Board of Canvassers</div></div>
           </div>
         </div>
       @endif

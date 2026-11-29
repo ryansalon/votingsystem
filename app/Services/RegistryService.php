@@ -69,7 +69,7 @@ class RegistryService
     {
         $sy = preg_replace('/[^0-9\-]/', '', $schoolYear);
         $sem = preg_replace('/[^A-Za-z0-9]/', '', $semester);
-        $dir = base_path('registry_docs');
+        $dir = storage_path('app/private/registry_docs');
         return [
             'dir' => $dir,
             'json' => $dir . DIRECTORY_SEPARATOR . "registry_{$sy}_{$sem}.jsonl",

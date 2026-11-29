@@ -4,10 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>@yield('title', 'Student Portal') — CPSC Voting System</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="{{ asset('favicon-32x32.png') }}">
+  <link rel="icon" href="{{ asset('favicon.ico') }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ asset('apple-touch-icon.png') }}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}">
+  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=csg-navy">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -19,7 +22,7 @@
     <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
     <aside class="app-sidebar" id="appSidebar" aria-label="Student Navigation">
       <div class="brand-bar">
-        <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC CSG Logo" width="38" height="38">
+        <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC CSG Logo" width="42" height="42">
         <div>
           <p class="brand-title">CPSC CSG</p>
           <p class="brand-sub">Student Voter Portal</p>
@@ -56,6 +59,22 @@
           <span class="nav-link-main">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11"/></svg>
             <span>Official Results</span>
+          </span>
+        </a>
+      </nav>
+
+      <nav class="nav-group" aria-label="Privacy and Account">
+        <div class="nav-group-label">Privacy &amp; Account</div>
+        <a href="{{ route('receipt.verify') }}" class="nav-link {{ request()->routeIs('receipt.*') ? 'active' : '' }}">
+          <span class="nav-link-main">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Verify Receipt</span>
+          </span>
+        </a>
+        <a href="{{ route('student.password.edit') }}" class="nav-link {{ request()->routeIs('student.password.*') ? 'active' : '' }}" @if(request()->routeIs('student.password.*')) aria-current="page" @endif>
+          <span class="nav-link-main">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>Change Password</span>
           </span>
         </a>
       </nav>

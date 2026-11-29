@@ -4,24 +4,27 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>@yield('title', 'Admin Portal') — CPSC Voting System</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="{{ asset('favicon-32x32.png') }}">
+  <link rel="icon" href="{{ asset('favicon.ico') }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ asset('apple-touch-icon.png') }}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}">
+  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=csg-navy">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
   @php
     $authUser = auth('web')->user();
-    $pendingStudentCount = \App\Models\Student::query()->where('status', 'pending')->count();
-    $pendingRequestCount = \App\Models\PendingRequest::query()->where('status', 'pending')->count();
+    $pendingStudentCount = $pendingStudentCount ?? 0;
+    $pendingRequestCount = $pendingRequestCount ?? 0;
     $initials = strtoupper(substr((string)($authUser?->username ?? 'AD'), 0, 2));
   @endphp
   <div class="app-shell">
     <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
     <aside class="app-sidebar" id="appSidebar" aria-label="Admin Navigation">
       <div class="brand-bar">
-        <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC CSG Logo" width="38" height="38">
+        <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC CSG Logo" width="42" height="42">
         <div>
           <p class="brand-title">CPSC CSG</p>
           <p class="brand-sub">{{ $authUser?->isAdmin() ? 'Administrator Panel' : 'Staff Operations' }}</p>
@@ -111,7 +114,19 @@
               <span class="nav-pill" title="Pending staff requests">{{ $pendingRequestCount }}</span>
             @endif
           </a>
+          <a href="{{ route('admin.audit.index') }}" class="nav-link {{ request()->routeIs('admin.audit.*') ? 'active' : '' }}" @if(request()->routeIs('admin.audit.*')) aria-current="page" @endif>
+            <span class="nav-link-main">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              <span>Audit Log</span>
+            </span>
+          </a>
         @endif
+        <a href="{{ route('admin.password.edit') }}" class="nav-link {{ request()->routeIs('admin.password.*') ? 'active' : '' }}" @if(request()->routeIs('admin.password.*')) aria-current="page" @endif>
+          <span class="nav-link-main">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <span>Change Password</span>
+          </span>
+        </a>
       </nav>
 
       <div class="sidebar-footer">

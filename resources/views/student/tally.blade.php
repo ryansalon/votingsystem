@@ -34,25 +34,34 @@
         <h2>{{ $tally['election']->name }}</h2>
         <span class="badge badge-active"><span class="live-dot" aria-hidden="true"></span>Active</span>
       </div>
-      @forelse ($tally['vote_tally'] as $pos)
-        <div style="margin-bottom:22px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <h3 style="margin:0; font-size:1.06rem;">{{ $pos['position_name'] }}</h3>
-            @if ($pos['is_draw']) <span class="badge badge-warning">Tied</span> @endif
+      @if (!empty($tally['tallies_sealed']))
+        <div class="alert alert-info" style="margin-bottom:0;">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <div class="alert-body">
+            <strong>Candidate vote counts are sealed while polls are open</strong> to ensure a fair, independent vote without bandwagon influence. Live campus voter turnout is shown above, and official candidate results will unlock automatically when polls close on <strong>{{ $tally['election']->end_at->format('M j, Y \a\t g:i A') }}</strong>.
           </div>
-          @foreach ($pos['candidates'] as $idx => $c)
-            <div style="padding:10px 0; border-top:1px solid var(--cpsc-divider);">
-              <div style="display:flex; justify-content:space-between; gap:10px;">
-                <div><strong>{{ $c['candidate_name'] }}</strong> <span class="text-muted" style="font-size:0.82rem;">· {{ $c['party_name'] ?? 'Independent' }}</span></div>
-                <div class="tabular"><strong>{{ $c['vote_count'] }}</strong> ({{ $c['percentage'] }}%)</div>
-              </div>
-              <div class="tally-bar {{ $idx === 0 && $c['vote_count'] > 0 ? 'tally-bar-leader' : 'tally-bar-runner' }}"><span style="width: {{ $c['percentage'] }}%;"></span></div>
-            </div>
-          @endforeach
         </div>
-      @empty
-        <p style="margin:0; color:var(--cpsc-muted);">No votes recorded yet.</p>
-      @endforelse
+      @else
+        @forelse ($tally['vote_tally'] as $pos)
+          <div style="margin-bottom:22px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <h3 style="margin:0; font-size:1.06rem;">{{ $pos['position_name'] }}</h3>
+              @if ($pos['is_draw']) <span class="badge badge-warning">Tied</span> @endif
+            </div>
+            @foreach ($pos['candidates'] as $idx => $c)
+              <div style="padding:10px 0; border-top:1px solid var(--cpsc-divider);">
+                <div style="display:flex; justify-content:space-between; gap:10px;">
+                  <div><strong>{{ $c['candidate_name'] }}</strong> <span class="text-muted" style="font-size:0.82rem;">· {{ $c['party_name'] ?? 'Independent' }}</span></div>
+                  <div class="tabular"><strong>{{ $c['vote_count'] }}</strong> ({{ $c['percentage'] }}%)</div>
+                </div>
+                <div class="tally-bar {{ $idx === 0 && $c['vote_count'] > 0 ? 'tally-bar-leader' : 'tally-bar-runner' }}"><span style="width: {{ $c['percentage'] }}%;"></span></div>
+              </div>
+            @endforeach
+          </div>
+        @empty
+          <p style="margin:0; color:var(--cpsc-muted);">No votes recorded yet.</p>
+        @endforelse
+      @endif
     </section>
   @endif
 @endsection

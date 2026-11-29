@@ -14,6 +14,7 @@ use App\Models\Position;
 use App\Models\Student;
 use App\Services\TallyService;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
 
 class DashboardController extends Controller
@@ -23,17 +24,19 @@ class DashboardController extends Controller
         $user = Auth::guard('web')->user();
         $now = now();
 
-        $stats = [
-            'students' => Student::query()->count(),
-            'pending_students' => Student::query()->where('status', 'pending')->count(),
-            'candidates' => Candidate::query()->count(),
-            'positions' => Position::query()->count(),
-            'active_elections' => Election::query()->where('start_at', '<=', $now)->where('end_at', '>=', $now)->count(),
-            'institutes' => Institute::query()->distinct()->count('institute_name'),
-            'parties' => Party::query()->count(),
-            'ballots' => Ballot::query()->count(),
-            'pending_requests' => PendingRequest::query()->where('status', 'pending')->count(),
-        ];
+        $stats = Cache::remember('admin:dashboard_stats', 15, function () use ($now): array {
+            return [
+                'students' => Student::query()->count(),
+                'pending_students' => Student::query()->where('status', 'pending')->count(),
+                'candidates' => Candidate::query()->count(),
+                'positions' => Position::query()->count(),
+                'active_elections' => Election::query()->where('start_at', '<=', $now)->where('end_at', '>=', $now)->count(),
+                'institutes' => Institute::query()->distinct()->count('institute_name'),
+                'parties' => Party::query()->count(),
+                'ballots' => Ballot::query()->count(),
+                'pending_requests' => PendingRequest::query()->where('status', 'pending')->count(),
+            ];
+        });
 
         $activeElection = Election::query()
             ->where('start_at', '<=', $now)
@@ -42,13 +45,6 @@ class DashboardController extends Controller
             ->first();
 
         $liveTally = $activeElection ? $tallyService->getElectionTally($activeElection->election_id) : null;
-
-        $recentCompleted = Election::query()
-            ->where('end_at', '<', $now)
-            ->orderByDesc('end_at')
-            ->limit(2)
-            ->get()
-            ->map(fn (Election $e) => $tallyService->getElectionTally($e->election_id));
 
         $approvalHistory = PendingRequest::query()
             ->with(['requester', 'approver'])
@@ -71,7 +67,6 @@ class DashboardController extends Controller
             'stats',
             'activeElection',
             'liveTally',
-            'recentCompleted',
             'approvalHistory',
             'staffNotifications'
         ));

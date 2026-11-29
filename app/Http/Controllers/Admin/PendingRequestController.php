@@ -40,19 +40,25 @@ class PendingRequestController extends Controller
         return view('admin.requests.index', compact('requests', 'status', 'type', 'search', 'pendingCount', 'processedCount'));
     }
 
-    public function approve(PendingRequest $pendingRequest, ApprovalService $approvalService): RedirectResponse
+    public function approve(Request $request, PendingRequest $pendingRequest, ApprovalService $approvalService, \App\Services\AuditService $audit): RedirectResponse
     {
         $res = $approvalService->approveRequest($pendingRequest->id, (int)Auth::guard('web')->id());
         if ($res['ok']) {
+            \Illuminate\Support\Facades\Cache::forget('admin:sidebar_counts');
+            \Illuminate\Support\Facades\Cache::forget('admin:dashboard_stats');
+            $audit->log('request.approved', 'pending_requests', $pendingRequest->id, ['table' => $pendingRequest->target_table, 'action' => $pendingRequest->action_type], $request);
             return back()->with('status', $res['message']);
         }
         return back()->withErrors(['request' => $res['error']]);
     }
 
-    public function reject(PendingRequest $pendingRequest, ApprovalService $approvalService): RedirectResponse
+    public function reject(Request $request, PendingRequest $pendingRequest, ApprovalService $approvalService, \App\Services\AuditService $audit): RedirectResponse
     {
         $res = $approvalService->rejectRequest($pendingRequest->id, (int)Auth::guard('web')->id());
         if ($res['ok']) {
+            \Illuminate\Support\Facades\Cache::forget('admin:sidebar_counts');
+            \Illuminate\Support\Facades\Cache::forget('admin:dashboard_stats');
+            $audit->log('request.rejected', 'pending_requests', $pendingRequest->id, ['table' => $pendingRequest->target_table], $request);
             return back()->with('status', $res['message']);
         }
         return back()->withErrors(['request' => $res['error']]);

@@ -38,8 +38,9 @@
           </select>
         </div>
         <div class="form-group">
-          <label for="party_id" class="form-label">Party</label>
-          <select id="party_id" name="party_id" class="form-control" required>
+          <label for="party_id" class="form-label">Party <span class="text-muted" style="font-weight:400;">(optional for Independent)</span></label>
+          <select id="party_id" name="party_id" class="form-control">
+            <option value="">Independent (No Party)</option>
             @foreach ($parties as $pr)
               <option value="{{ $pr->party_id }}" {{ (int)old('party_id', $candidate->party_id) === (int)$pr->party_id ? 'selected' : '' }}>{{ $pr->party_name }}</option>
             @endforeach

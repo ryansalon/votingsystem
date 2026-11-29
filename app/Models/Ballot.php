@@ -14,9 +14,9 @@ class Ballot extends Model
 
     protected $fillable = [
         'election_id',
-        'student_id',
         'submitted_at',
         'signature_hash',
+        'receipt_code',
     ];
 
     protected $casts = [

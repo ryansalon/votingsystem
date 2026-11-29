@@ -40,6 +40,10 @@
           <label for="description" class="form-label">Description</label>
           <textarea id="description" name="description" class="form-control">{{ old('description', $election->description) }}</textarea>
         </div>
+        <div class="form-group" style="grid-column:1 / -1; display:flex; align-items:center; gap:8px;">
+          <input id="show_live_tally" name="show_live_tally" type="checkbox" value="1" {{ old('show_live_tally', $election->show_live_tally) ? 'checked' : '' }}>
+          <label for="show_live_tally" style="margin:0; font-weight:600; font-size:0.88rem;">Show live candidate vote counts to students while polls are open</label>
+        </div>
       </div>
       <div style="display:flex; gap:10px;">
         <button type="submit" class="btn btn-primary">Save Changes</button>

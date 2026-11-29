@@ -3,8 +3,8 @@
 namespace App\Http\Controllers\Student;
 
 use App\Http\Controllers\Controller;
-use App\Models\Ballot;
 use App\Models\Election;
+use App\Models\VoterParticipation;
 use App\Services\BallotService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -40,14 +40,15 @@ class BallotController extends Controller
         $election = $electionId > 0 ? $elections->firstWhere('election_id', $electionId) : null;
         $electionStatus = $election?->computedStatus() ?? '';
 
-        $existingBallot = $election
-            ? Ballot::query()
+        // Split-ledger check: voter participation is completely decoupled from anonymous ballot/vote rows
+        $existingParticipation = $election
+            ? VoterParticipation::query()
                 ->where('election_id', $election->election_id)
                 ->where('student_id', $student->student_id)
                 ->first()
             : null;
 
-        $ballotData = ($election && !$existingBallot)
+        $ballotData = ($election && !$existingParticipation)
             ? $ballotService->eligiblePositionsAndCandidates($election->election_id, $student->institute_name)
             : ['positions' => [], 'candidates_by_position' => []];
 
@@ -62,7 +63,7 @@ class BallotController extends Controller
             'election' => $election,
             'electionId' => $electionId,
             'electionStatus' => $electionStatus,
-            'existingBallot' => $existingBallot,
+            'existingParticipation' => $existingParticipation,
             'positions' => $ballotData['positions'],
             'candidatesByPosition' => $ballotData['candidates_by_position'],
             'errorNotice' => $errorNotice,

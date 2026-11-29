@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\AuditService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -20,7 +21,7 @@ class UserController extends Controller
         return view('admin.users.index', compact('users', 'adminCount', 'staffCount'));
     }
 
-    public function store(Request $request): RedirectResponse
+    public function store(Request $request, AuditService $audit): RedirectResponse
     {
         $validated = $request->validate([
             'username' => ['required', 'string', 'max:100', 'unique:user,username'],
@@ -29,13 +30,14 @@ class UserController extends Controller
             'role' => ['required', 'in:admin,staff'],
         ]);
 
-        User::query()->create([
+        $created = User::query()->create([
             'username' => $validated['username'],
             'email' => $validated['email'],
             'password_hash' => Hash::make($validated['password']),
             'role' => $validated['role'],
         ]);
 
+        $audit->log('user.created', 'user', $created->user_id, ['username' => $created->username, 'role' => $created->role], $request);
         return redirect()->route('admin.users.index')->with('status', 'User account created.');
     }
 
@@ -44,7 +46,7 @@ class UserController extends Controller
         return view('admin.users.edit', compact('user'));
     }
 
-    public function update(Request $request, User $user): RedirectResponse
+    public function update(Request $request, User $user, AuditService $audit): RedirectResponse
     {
         $validated = $request->validate([
             'username' => ['required', 'string', 'max:100', 'unique:user,username,' . $user->user_id . ',user_id'],
@@ -67,10 +69,11 @@ class UserController extends Controller
         }
 
         $user->update($data);
+        $audit->log('user.updated', 'user', $user->user_id, ['role' => $user->role, 'password_reset' => !empty($validated['password'])], $request);
         return redirect()->route('admin.users.index')->with('status', 'User account updated.');
     }
 
-    public function destroy(User $user): RedirectResponse
+    public function destroy(Request $request, User $user, AuditService $audit): RedirectResponse
     {
         $current = Auth::guard('web')->user();
         if ($user->user_id === $current->user_id) {
@@ -80,7 +83,10 @@ class UserController extends Controller
             return back()->withErrors(['user' => 'Cannot delete the last remaining administrator account.']);
         }
 
+        $uid = $user->user_id;
+        $uname = $user->username;
         $user->delete();
+        $audit->log('user.deleted', 'user', $uid, ['username' => $uname], $request);
         return redirect()->route('admin.users.index')->with('status', 'User account deleted.');
     }
 }

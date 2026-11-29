@@ -59,6 +59,10 @@
           <label for="description" class="form-label">Description (optional)</label>
           <textarea id="description" name="description" class="form-control">{{ old('description') }}</textarea>
         </div>
+        <div class="form-group" style="grid-column:1 / -1; display:flex; align-items:center; gap:8px;">
+          <input id="show_live_tally" name="show_live_tally" type="checkbox" value="1" {{ old('show_live_tally') ? 'checked' : '' }}>
+          <label for="show_live_tally" style="margin:0; font-weight:600; font-size:0.88rem;">Show live candidate vote counts to students while polls are open <span class="text-muted" style="font-weight:400;">(unchecked = turnout % only until close)</span></label>
+        </div>
       </div>
       <button type="submit" class="btn btn-primary">{{ $authUser->isAdmin() ? 'Create Election' : 'Submit for Approval' }}</button>
     </form>

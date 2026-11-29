@@ -78,6 +78,10 @@ class StudentAuthController extends Controller
         if (Auth::guard('student')->check()) {
             return redirect()->route('student.dashboard');
         }
+        if (!config('voting.allow_student_signup', true)) {
+            return redirect()->route('student.login')
+                ->withErrors(['student_id' => 'Student self-registration is currently closed by the CPSC CSG administrator.']);
+        }
 
         $institutes = Institute::query()
             ->orderBy('institute_name')
@@ -93,6 +97,10 @@ class StudentAuthController extends Controller
 
     public function signup(Request $request): RedirectResponse
     {
+        if (!config('voting.allow_student_signup', true)) {
+            return redirect()->route('student.login')
+                ->withErrors(['student_id' => 'Student self-registration is currently closed by the CPSC CSG administrator.']);
+        }
         $validated = $request->validate([
             'student_id' => ['required', 'regex:/^\d{2}-\d{4}$/', 'unique:student,student_id'],
             'first_name' => ['required', 'string', 'max:100'],

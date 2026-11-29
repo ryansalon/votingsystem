@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Controllers\AccountPasswordController;
+use App\Http\Controllers\Admin\AuditLogController;
 use App\Http\Controllers\Admin\BallotRecordController;
 use App\Http\Controllers\Admin\CandidateController;
 use App\Http\Controllers\Admin\DashboardController as AdminDashboardController;
@@ -14,6 +16,7 @@ use App\Http\Controllers\Admin\UserController;
 use App\Http\Controllers\Auth\StaffAdminAuthController;
 use App\Http\Controllers\Auth\StudentAuthController;
 use App\Http\Controllers\HomeController;
+use App\Http\Controllers\ReceiptVerificationController;
 use App\Http\Controllers\Student\BallotController;
 use App\Http\Controllers\Student\DashboardController as StudentDashboardController;
 use Illuminate\Support\Facades\Route;
@@ -21,15 +24,25 @@ use Illuminate\Support\Facades\Route;
 // Public & Auth
 Route::get('/', [HomeController::class, 'index'])->name('home');
 Route::get('/forgot-password', [HomeController::class, 'forgotPassword'])->name('password.help');
+Route::get('/verify-receipt', [ReceiptVerificationController::class, 'show'])->name('receipt.verify');
+Route::post('/verify-receipt', [ReceiptVerificationController::class, 'check'])
+    ->middleware('throttle:20,1')
+    ->name('receipt.verify.check');
 
 Route::get('/student/login', [StudentAuthController::class, 'showLogin'])->name('student.login');
-Route::post('/student/login', [StudentAuthController::class, 'login'])->name('student.login.post');
+Route::post('/student/login', [StudentAuthController::class, 'login'])
+    ->middleware('throttle:20,1')
+    ->name('student.login.post');
 Route::get('/student/signup', [StudentAuthController::class, 'showSignup'])->name('student.signup');
-Route::post('/student/signup', [StudentAuthController::class, 'signup'])->name('student.signup.post');
+Route::post('/student/signup', [StudentAuthController::class, 'signup'])
+    ->middleware('throttle:15,1')
+    ->name('student.signup.post');
 Route::post('/student/logout', [StudentAuthController::class, 'logout'])->name('student.logout');
 
 Route::get('/staff/login', [StaffAdminAuthController::class, 'showLogin'])->name('staff.login');
-Route::post('/staff/login', [StaffAdminAuthController::class, 'login'])->name('staff.login.post');
+Route::post('/staff/login', [StaffAdminAuthController::class, 'login'])
+    ->middleware('throttle:20,1')
+    ->name('staff.login.post');
 Route::post('/staff/logout', [StaffAdminAuthController::class, 'logout'])->name('staff.logout');
 
 // Student Portal
@@ -40,16 +53,37 @@ Route::middleware('student.auth')->prefix('student')->name('student.')->group(fu
     Route::get('/tally', [StudentDashboardController::class, 'tally'])->name('tally');
 
     Route::get('/ballot', [BallotController::class, 'show'])->name('ballot');
-    Route::post('/ballot', [BallotController::class, 'cast'])->name('ballot.cast');
+    Route::post('/ballot', [BallotController::class, 'cast'])
+        ->middleware('throttle:10,1')
+        ->name('ballot.cast');
+
+    Route::get('/account/password', [AccountPasswordController::class, 'showStudent'])->name('password.edit');
+    Route::put('/account/password', [AccountPasswordController::class, 'updateStudent'])
+        ->middleware('throttle:10,1')
+        ->name('password.update');
 });
 
 // Admin & Staff Portal
 Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(function () {
     Route::get('/', [AdminDashboardController::class, 'index'])->name('dashboard');
 
+    Route::get('/account/password', [AccountPasswordController::class, 'showOfficial'])->name('password.edit');
+    Route::put('/account/password', [AccountPasswordController::class, 'updateOfficial'])
+        ->middleware('throttle:10,1')
+        ->name('password.update');
+
     // Students
     Route::get('/students', [AdminStudentController::class, 'index'])->name('students.index');
     Route::post('/students', [AdminStudentController::class, 'store'])->name('students.store');
+    Route::post('/students/bulk-approve', [AdminStudentController::class, 'bulkApprove'])
+        ->middleware('role:admin')
+        ->name('students.bulk-approve');
+    Route::post('/students/import', [AdminStudentController::class, 'importCsv'])
+        ->middleware('role:admin')
+        ->name('students.import');
+    Route::get('/students/import-template', [AdminStudentController::class, 'importTemplate'])
+        ->middleware('role:admin')
+        ->name('students.import-template');
     Route::get('/students/{student}/edit', [AdminStudentController::class, 'edit'])->name('students.edit');
     Route::put('/students/{student}', [AdminStudentController::class, 'update'])->name('students.update');
     Route::post('/students/{student}/approve', [AdminStudentController::class, 'approve'])
@@ -97,9 +131,11 @@ Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(fu
     Route::get('/ballots', [BallotRecordController::class, 'index'])->name('ballots.index');
     Route::get('/ballots/export', [BallotRecordController::class, 'exportCsv'])->name('ballots.export');
     Route::get('/tally', [TallyController::class, 'index'])->name('tally.index');
-    Route::get('/tally/live', [TallyController::class, 'live'])->name('tally.live');
+    Route::get('/tally/live', [TallyController::class, 'live'])
+        ->middleware('throttle:30,1')
+        ->name('tally.live');
 
-    // Admin-only: User Accounts & Pending Approvals
+    // Admin-only: User Accounts, Pending Approvals & Audit Log
     Route::middleware('role:admin')->group(function () {
         Route::get('/users', [UserController::class, 'index'])->name('users.index');
         Route::post('/users', [UserController::class, 'store'])->name('users.store');
@@ -111,5 +147,8 @@ Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(fu
         Route::post('/requests/{pendingRequest}/approve', [PendingRequestController::class, 'approve'])->name('requests.approve');
         Route::post('/requests/{pendingRequest}/reject', [PendingRequestController::class, 'reject'])->name('requests.reject');
         Route::post('/requests/bulk', [PendingRequestController::class, 'bulk'])->name('requests.bulk');
+
+        Route::get('/audit-logs', [AuditLogController::class, 'index'])->name('audit.index');
+        Route::get('/audit-logs/export', [AuditLogController::class, 'exportCsv'])->name('audit.export');
     });
 });

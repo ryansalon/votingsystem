@@ -4,10 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>@yield('title', 'CPSC Central Student Government Voting System')</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="{{ asset('favicon-32x32.png') }}">
+  <link rel="icon" href="{{ asset('favicon.ico') }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ asset('apple-touch-icon.png') }}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}">
+  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=csg-navy">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -16,8 +19,8 @@
       <div class="guest-header-inner">
         <a href="{{ route('home') }}" class="guest-brand">
           <div class="guest-brand-logos">
-            <img src="{{ asset('cpsc logo2.png') }}" alt="Camiguin Polytechnic State College Logo" width="38" height="38">
-            <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC Central Student Government Logo" width="38" height="38">
+            <img src="{{ asset('cpsc logo2.png') }}" alt="Camiguin Polytechnic State College Logo" width="42" height="42">
+            <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC Central Student Government Logo" width="42" height="42">
           </div>
           <div>
             <div class="brand-title">CPSC Central Student Government</div>
@@ -25,6 +28,7 @@
           </div>
         </a>
         <nav class="guest-nav" aria-label="Portal Navigation">
+          <a href="{{ route('receipt.verify') }}" class="btn btn-sm {{ request()->routeIs('receipt.*') ? 'btn-light' : 'btn-ghost-light' }}">Verify Receipt</a>
           <a href="{{ route('student.login') }}" class="btn btn-sm {{ request()->routeIs('student.login') ? 'btn-light' : 'btn-ghost-light' }}">Student Login</a>
           <a href="{{ route('student.signup') }}" class="btn btn-sm {{ request()->routeIs('student.signup') ? 'btn-light' : 'btn-gold' }}">Register</a>
           <a href="{{ route('staff.login') }}" class="btn btn-sm {{ request()->routeIs('staff.login') ? 'btn-light' : 'btn-ghost-light' }}">Officials</a>

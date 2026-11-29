@@ -3,10 +3,10 @@
 namespace App\Http\Controllers\Student;
 
 use App\Http\Controllers\Controller;
-use App\Models\Ballot;
 use App\Models\Candidate;
 use App\Models\Election;
 use App\Models\Position;
+use App\Models\VoterParticipation;
 use App\Services\TallyService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -29,7 +29,7 @@ class DashboardController extends Controller
         $upcomingElections = $elections->filter(fn (Election $e) => $e->computedStatus($now) === 'upcoming');
         $pastElections = $elections->filter(fn (Election $e) => $e->computedStatus($now) === 'completed');
 
-        $votedIds = Ballot::query()
+        $votedIds = VoterParticipation::query()
             ->where('student_id', $student->student_id)
             ->whereIn('election_id', $elections->pluck('election_id'))
             ->pluck('election_id')
@@ -53,25 +53,28 @@ class DashboardController extends Controller
             ->orderByDesc('start_at')
             ->get();
 
+        // Strictly scope selectedElectionId to elections belonging to the student's registered term
+        $allowedIds = $elections->pluck('election_id')->all();
         $selectedElectionId = (int)$request->query('election_id', 0);
+        if ($selectedElectionId > 0 && !in_array($selectedElectionId, $allowedIds, true)) {
+            $selectedElectionId = 0;
+        }
         if ($selectedElectionId === 0 && $elections->isNotEmpty()) {
             $selectedElectionId = (int)$elections->first()->election_id;
         }
 
-        $candidates = Candidate::query()
-            ->with(['student', 'position', 'party', 'election'])
-            ->where('approved', true)
-            ->when(
-                $selectedElectionId > 0,
-                fn ($q) => $q->where('election_id', $selectedElectionId),
-                fn ($q) => $q->whereIn('election_id', $elections->pluck('election_id'))
-            )
-            ->get()
-            ->sortBy([
-                fn (Candidate $c) => Position::priority((string)($c->position?->position_name ?? '')),
-                fn (Candidate $c) => strtolower((string)($c->student?->last_name ?? '')),
-            ])
-            ->groupBy(fn (Candidate $c) => $c->position?->position_name ?? 'Other');
+        $candidates = $selectedElectionId > 0
+            ? Candidate::query()
+                ->with(['student', 'position', 'party', 'election'])
+                ->where('approved', true)
+                ->where('election_id', $selectedElectionId)
+                ->get()
+                ->sortBy([
+                    fn (Candidate $c) => Position::priority((string)($c->position?->position_name ?? '')),
+                    fn (Candidate $c) => strtolower((string)($c->student?->last_name ?? '')),
+                ])
+                ->groupBy(fn (Candidate $c) => $c->position?->position_name ?? 'Other')
+            : collect();
 
         return view('student.candidates', compact('student', 'elections', 'selectedElectionId', 'candidates'));
     }
@@ -124,7 +127,10 @@ class DashboardController extends Controller
             $electionId = (int)$activeElections->first()->election_id;
         }
 
-        $tally = $tallyService->getElectionTally($electionId);
+        $selectedElection = $activeElections->firstWhere('election_id', $electionId);
+        // Anti-bandwagon privacy: hide candidate counts from students while polls are open unless explicitly enabled
+        $turnoutOnly = $selectedElection ? !$selectedElection->show_live_tally : false;
+        $tally = $tallyService->getElectionTally($electionId, $turnoutOnly);
 
         return view('student.tally', compact('student', 'activeElections', 'electionId', 'tally'));
     }

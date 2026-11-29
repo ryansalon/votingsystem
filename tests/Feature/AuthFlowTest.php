@@ -18,9 +18,10 @@ class AuthFlowTest extends TestCase
     {
         $response = $this->get('/');
         $response->assertOk();
-        $response->assertHeader('X-Frame-Options', 'SAMEORIGIN');
+        $response->assertHeader('X-Frame-Options', 'DENY');
         $response->assertHeader('X-Content-Type-Options', 'nosniff');
         $response->assertHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        $this->assertNotEmpty($response->headers->get('Content-Security-Policy'));
 
         $this->get('/student/login')->assertOk();
         $this->get('/student/signup')->assertOk();

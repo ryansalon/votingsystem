@@ -19,6 +19,7 @@ class Election extends Model
         'start_at',
         'end_at',
         'status',
+        'show_live_tally',
         'user_id',
         'school_year',
         'semester',
@@ -27,6 +28,7 @@ class Election extends Model
     protected $casts = [
         'start_at' => 'datetime',
         'end_at' => 'datetime',
+        'show_live_tally' => 'boolean',
     ];
 
     public function computedStatus(?Carbon $now = null): string
@@ -51,5 +53,10 @@ class Election extends Model
     public function ballots(): HasMany
     {
         return $this->hasMany(Ballot::class, 'election_id', 'election_id');
+    }
+
+    public function participations(): HasMany
+    {
+        return $this->hasMany(VoterParticipation::class, 'election_id', 'election_id');
     }
 }
