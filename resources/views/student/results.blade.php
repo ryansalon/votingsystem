@@ -12,8 +12,8 @@
   @endif
 
   @if ($completedElections->isNotEmpty())
-    <form method="GET" action="{{ route('student.results') }}" class="panel" style="display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; padding:16px 20px;">
-      <div style="flex:1; min-width:240px;">
+    <form method="GET" action="{{ route('student.results') }}" class="panel filter-panel">
+      <div class="filter-panel-field">
         <label for="resultElection" class="form-label">Completed Election</label>
         <select id="resultElection" name="election_id" class="form-control">
           @foreach ($completedElections as $e)
@@ -50,13 +50,13 @@
             @foreach ($pos['winners'] as $w)
               <div class="winner-card">
                 <div>
-                  <div style="font-size:0.75rem; font-weight:700; color:#92400e; text-transform:uppercase; letter-spacing:0.04em;">{{ $pos['position_name'] }}</div>
-                  <div style="font-weight:700; margin-top:2px;">{{ $w['candidate_name'] }}</div>
-                  <div class="text-muted" style="font-size:0.82rem;">{{ $w['party_name'] ?? 'Independent' }}</div>
+                  <div class="winner-position">{{ $pos['position_name'] }}</div>
+                  <div class="winner-name">{{ $w['candidate_name'] }}</div>
+                  <div class="winner-party">{{ $w['party_name'] ?? 'Independent' }}</div>
                 </div>
-                <div class="tabular" style="text-align:right;">
-                  <div style="font-weight:700;">{{ $w['vote_count'] }} votes</div>
-                  <div class="text-muted" style="font-size:0.82rem;">{{ $w['percentage'] }}%</div>
+                <div class="winner-stats tabular">
+                  <div class="winner-votes">{{ $w['vote_count'] }} votes</div>
+                  <div class="winner-pct">{{ $w['percentage'] }}%</div>
                 </div>
               </div>
             @endforeach
@@ -68,15 +68,15 @@
     <section class="panel">
       <div class="panel-header"><h2>Final Tally by Position</h2></div>
       @forelse ($tally['vote_tally'] as $pos)
-        <div style="margin-bottom:22px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <h3 style="margin:0; font-size:1.06rem;">{{ $pos['position_name'] }}</h3>
+        <div class="tally-race">
+          <div class="tally-race-head">
+            <h3>{{ $pos['position_name'] }}</h3>
             <span class="badge badge-muted tabular">{{ $pos['total_votes'] }} total votes</span>
           </div>
           @foreach ($pos['candidates'] as $idx => $c)
-            <div style="padding:10px 0; border-top:1px solid var(--cpsc-divider);">
-              <div style="display:flex; justify-content:space-between; gap:10px;">
-                <div><strong>{{ $c['candidate_name'] }}</strong> <span class="text-muted" style="font-size:0.82rem;">· {{ $c['party_name'] ?? 'Independent' }}</span></div>
+            <div class="tally-cand-row">
+              <div class="tally-cand-top">
+                <div><strong>{{ $c['candidate_name'] }}</strong> <span class="tally-cand-party">· {{ $c['party_name'] ?? 'Independent' }}</span></div>
                 <div class="tabular"><strong>{{ $c['vote_count'] }}</strong> ({{ $c['percentage'] }}%)</div>
               </div>
               <div class="tally-bar {{ $idx === 0 && $c['vote_count'] > 0 ? 'tally-bar-leader' : 'tally-bar-runner' }}"><span style="width: {{ $c['percentage'] }}%;"></span></div>
@@ -84,7 +84,7 @@
           @endforeach
         </div>
       @empty
-        <p class="text-muted" style="margin:0;">No tally data available.</p>
+        <p class="panel-empty">No tally data available.</p>
       @endforelse
     </section>
   @endif
