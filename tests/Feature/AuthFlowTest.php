@@ -287,4 +287,115 @@ class AuthFlowTest extends TestCase
         $afterFailed->assertSee('Invalid Student ID or password.');
         $afterFailed->assertDontSee('aria-invalid="true"', false);
     }
+
+    public function test_public_and_student_ui_overhaul_renders_wizard_receipt_copy_and_filters(): void
+    {
+        // Home uses retina seals, keeps header clean (no duplicate Sign In / Register), and hides hero Register CTA when signup is closed
+        $homeOpen = $this->get('/');
+        $homeOpen->assertOk();
+        $homeOpen->assertSee('images/seal-cpsc.png', false);
+        $homeOpen->assertSee('images/seal-csg.png', false);
+        $homeOpen->assertSee('Register Student Account');
+        $homeOpen->assertDontSee('>Student Sign In<', false);
+        $homeOpen->assertDontSee('>Register<', false);
+
+        config(['voting.allow_student_signup' => false]);
+        $homeClosed = $this->get('/');
+        $homeClosed->assertOk();
+        $homeClosed->assertDontSee('Register Student Account');
+        config(['voting.allow_student_signup' => true]);
+
+        // Signup renders Registrar note, live password checks, and external auth.js
+        $signupRes = $this->get('/student/signup');
+        $signupRes->assertOk();
+        $signupRes->assertSee('Already imported by the Registrar?');
+        $signupRes->assertSee('data-pw-strength="password"', false);
+        $signupRes->assertSee('data-pw-match="password|password_confirmation"', false);
+        $signupRes->assertSee('js/auth.js', false);
+
+        // Seed active election + candidates + active student
+        $admin = User::query()->create([
+            'username' => 'ui_admin',
+            'email' => 'ui_admin@cpsc.edu.ph',
+            'password_hash' => Hash::make('AdminPass123!'),
+            'role' => 'admin',
+        ]);
+        $student = Student::query()->create([
+            'student_id' => '26-5001',
+            'first_name' => 'Elena',
+            'last_name' => 'Ramos',
+            'institute_name' => 'Institute of Engineering and Computer Studies',
+            'program_name' => 'BS Information Technology',
+            'year_level' => 3,
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'password_hash' => Hash::make('StudentPass123!'),
+            'status' => 'active',
+        ]);
+        $candStudent = Student::query()->create([
+            'student_id' => '26-5002',
+            'first_name' => 'Marco',
+            'last_name' => 'Diaz',
+            'institute_name' => 'Institute of Engineering and Computer Studies',
+            'program_name' => 'BS Information Technology',
+            'year_level' => 3,
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'password_hash' => Hash::make('StudentPass123!'),
+            'status' => 'active',
+        ]);
+        $election = Election::query()->create([
+            'name' => 'CSG General Election 2026',
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'start_at' => now()->subHour(),
+            'end_at' => now()->addHours(4),
+            'user_id' => $admin->user_id,
+        ]);
+        $pos = \App\Models\Position::query()->create([
+            'position_name' => 'President',
+            'seats' => 1,
+            'sort_order' => 1,
+        ]);
+        $cand = \App\Models\Candidate::query()->create([
+            'student_id' => $candStudent->student_id,
+            'position_id' => $pos->position_id,
+            'election_id' => $election->election_id,
+            'platform_text' => 'Student-centered governance.',
+            'approved' => true,
+        ]);
+
+        // Dashboard renders mobile bottom nav, retina seal, external student-portal.js, and omits duplicate Active Elections card
+        $dashRes = $this->actingAs($student, 'student')->get('/student/dashboard');
+        $dashRes->assertOk();
+        $dashRes->assertSee('mobile-bottom-nav', false);
+        $dashRes->assertSee('images/seal-csg.png', false);
+        $dashRes->assertSee('js/student-portal.js', false);
+        $dashRes->assertDontSee('<h2>Active Elections</h2>', false);
+
+        // Candidates renders My Eligible Races default filter tab
+        $candRes = $this->actingAs($student, 'student')->get('/student/candidates');
+        $candRes->assertOk();
+        $candRes->assertSee('My Eligible Races');
+        $candRes->assertSee('All Campus Candidates');
+        $candRes->assertSee('On Your Ballot');
+
+        // Ballot renders step-by-step wizard without required radio lock
+        $ballotRes = $this->actingAs($student, 'student')->get('/student/ballot');
+        $ballotRes->assertOk();
+        $ballotRes->assertSee('data-ballot-wizard', false);
+        $ballotRes->assertSee('Skip / Abstain');
+        $ballotRes->assertSee('Review &amp; Confirm Your Ballot', false);
+
+        // Casting ballot renders copyable receipt confirmation and shared-PC sign out
+        $castRes = $this->actingAs($student, 'student')
+            ->followingRedirects()
+            ->post('/student/ballot', [
+                'election_id' => $election->election_id,
+                'vote' => [$pos->position_id => $cand->candidate_id],
+            ]);
+        $castRes->assertOk();
+        $castRes->assertSee('data-copy-code=', false);
+        $castRes->assertSee('Finish &amp; Sign Out (Shared PC)', false);
+    }
 }
