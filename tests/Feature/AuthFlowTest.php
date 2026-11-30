@@ -214,4 +214,77 @@ class AuthFlowTest extends TestCase
         $this->actingAs($admin, 'web')->get(route('admin.users.index'))->assertOk();
         $this->actingAs($admin, 'web')->get(route('admin.requests.index'))->assertOk();
     }
+
+    public function test_student_login_ui_handles_poll_states_closed_signup_and_inline_error_scope(): void
+    {
+        // Closed polls state: explicit status, portal CTA, always-visible receipt check, retina seals, external auth.js
+        $closedResponse = $this->get('/student/login');
+        $closedResponse->assertOk();
+        $closedResponse->assertSee('No Polls Currently Open');
+        $closedResponse->assertSee('Sign In to Portal');
+        $closedResponse->assertSee('Verify your receipt code');
+        $closedResponse->assertDontSee('>Register<', false);
+        $closedResponse->assertSee('images/seal-cpsc.png', false);
+        $closedResponse->assertSee('images/seal-csg.png', false);
+        $closedResponse->assertSee('js/auth.js', false);
+        $closedResponse->assertSee('Register your voter account');
+
+        // Officials login marks Election Officials active in footer and keeps header minimal
+        $staffLoginResponse = $this->get('/staff/login');
+        $staffLoginResponse->assertOk();
+        $staffLoginResponse->assertSee('guest-nav-link', false);
+        $staffLoginResponse->assertSee('guest-footer-link is-active', false);
+        $staffLoginResponse->assertSee('aria-current="page"', false);
+        $staffLoginResponse->assertDontSee('>Student Sign In<', false);
+        $staffLoginResponse->assertDontSee('>Register<', false);
+
+        // Active polls state: open status, vote CTA, AND receipt link stays visible
+        $admin = User::query()->create([
+            'username' => 'admin_polls',
+            'email' => 'admin_polls@cpsc.edu.ph',
+            'password_hash' => Hash::make('AdminPass123!'),
+            'role' => 'admin',
+        ]);
+        Election::query()->create([
+            'name' => 'CSG General Election 2026',
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'start_at' => now()->subHour(),
+            'end_at' => now()->addHours(4),
+            'user_id' => $admin->user_id,
+        ]);
+
+        $openResponse = $this->get('/student/login');
+        $openResponse->assertOk();
+        $openResponse->assertSee('Polls Currently Open');
+        $openResponse->assertSee('CSG General Election 2026');
+        $openResponse->assertSee('Sign In to Vote');
+        $openResponse->assertSee('Verify your receipt code');
+
+        // Closed self-registration hides BOTH header Register button and footer signup link
+        config(['voting.allow_student_signup' => false]);
+        $noSignupResponse = $this->get('/student/login');
+        $noSignupResponse->assertOk();
+        $noSignupResponse->assertDontSee(route('student.signup'));
+        $noSignupResponse->assertDontSee('Register your voter account');
+        config(['voting.allow_student_signup' => true]);
+
+        // Failed credentials flash auth_error_kind and render inline #authAlert without falsely marking student_id aria-invalid
+        $failedPost = $this->from('/student/login')->post('/student/login', [
+            'student_id' => ' 25-9999 ',
+            'password' => 'WrongPass!',
+        ]);
+        $failedPost->assertRedirect('/student/login');
+        $failedPost->assertSessionHas('auth_error_kind', 'credentials');
+        $failedPost->assertSessionHasErrors('student_id');
+
+        $afterFailed = $this->followingRedirects()->from('/student/login')->post('/student/login', [
+            'student_id' => '25-9999',
+            'password' => 'WrongPass!',
+        ]);
+        $afterFailed->assertOk();
+        $afterFailed->assertSee('id="authAlert"', false);
+        $afterFailed->assertSee('Invalid Student ID or password.');
+        $afterFailed->assertDontSee('aria-invalid="true"', false);
+    }
 }
