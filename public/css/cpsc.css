@@ -1,4 +1,4 @@
-/* CPSC Central Student Government â€” Collegiate Navy, Royal Cobalt & Heraldic Gold Design System */
+/* CPSC Central Student Government — Collegiate Navy, Royal Cobalt & Heraldic Gold Design System */
 :root {
   /* CPSC-CSG Official Seal Palette */
   --csg-navy: #0c1a3e;
@@ -181,7 +181,7 @@ a:hover { color: var(--csg-cobalt-hover); }
 .icon-lg { width: 22px; height: 22px; }
 
 /* ============================================================
-   APP SHELL (Student & Admin Portals â€” Operate Mode)
+   APP SHELL (Student & Admin Portals — Operate Mode)
    ============================================================ */
 .app-shell {
   display: flex;
@@ -551,7 +551,7 @@ a:hover { color: var(--csg-cobalt-hover); }
   flex-wrap: wrap;
 }
 
-/* Institutional Landing Hero â€” Restrained CSG Navy Gradient */
+/* Institutional Landing Hero — Restrained CSG Navy Gradient */
 .civic-hero {
   background: linear-gradient(150deg, var(--csg-navy) 0%, var(--csg-navy-mid) 100%);
   color: #edf2fc;
@@ -1762,6 +1762,378 @@ details.panel[open] > summary {
   flex-wrap: wrap;
 }
 
+/* Step-by-Step Official Ballot Wizard */
+.ballot-intro-panel { margin-bottom: 18px; }
+.ballot-intro-head { margin-bottom: 10px; }
+.ballot-intro-title { margin-bottom: 4px; }
+.ballot-countdown {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--csg-cobalt);
+  margin-bottom: 10px;
+}
+.ballot-intro-note {
+  margin: 0;
+  font-size: 0.89rem;
+  color: var(--cpsc-muted);
+}
+
+.wizard-header {
+  background: var(--cpsc-surface);
+  border: 1px solid var(--cpsc-border);
+  border-radius: var(--cpsc-radius);
+  padding: 16px 20px;
+  margin-bottom: 18px;
+  box-shadow: var(--cpsc-shadow-sm);
+}
+.wizard-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.wizard-step-label {
+  font-size: 0.94rem;
+  color: var(--cpsc-ink);
+}
+.wizard-count-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--cpsc-muted);
+}
+.wizard-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.wizard-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--cpsc-border);
+  background: var(--cpsc-surface-subtle);
+  color: var(--cpsc-ink-soft);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.wizard-pill:hover {
+  border-color: var(--csg-cobalt-border);
+  background: var(--csg-cobalt-soft);
+  color: var(--csg-navy);
+}
+.wizard-pill.is-selected {
+  border-color: var(--cpsc-success-border);
+  background: var(--cpsc-success-soft);
+  color: #0f5132;
+}
+.wizard-pill.is-skipped {
+  border-color: var(--csg-gold-border);
+  background: var(--csg-gold-soft);
+  color: #7c4a00;
+}
+.wizard-pill.is-current {
+  border-color: var(--csg-cobalt);
+  background: var(--csg-cobalt);
+  color: #ffffff;
+}
+
+.race-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.wizard-clear-btn {
+  background: transparent;
+  border: 0;
+  padding: 4px 6px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--csg-crimson);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.wizard-clear-btn:hover { color: var(--csg-crimson-hover); }
+
+.candidate-choice-body { flex: 1; min-width: 0; }
+.candidate-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.candidate-choice-name { font-weight: 700; font-size: 1rem; color: var(--cpsc-ink); }
+.candidate-choice-party {
+  font-size: 0.84rem;
+  color: var(--csg-cobalt);
+  font-weight: 600;
+  margin-top: 2px;
+}
+.candidate-choice-platform {
+  margin: 6px 0 0;
+  font-size: 0.86rem;
+  color: var(--cpsc-muted);
+}
+.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.platform-toggle-btn {
+  margin-top: 4px;
+  padding: 2px 0;
+  background: transparent;
+  border: 0;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--csg-cobalt);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.platform-toggle-btn:hover { color: var(--csg-cobalt-hover); }
+
+.wizard-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--cpsc-divider);
+}
+.wizard-nav-left,
+.wizard-nav-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wizard-review-list {
+  display: flex;
+  flex-direction: column;
+}
+.wizard-review-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 0;
+  border-top: 1px solid var(--cpsc-divider);
+}
+.wizard-review-row:first-child { border-top: 0; padding-top: 4px; }
+.wizard-review-meta { min-width: 0; }
+.wizard-review-race {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--cpsc-muted);
+  margin-bottom: 2px;
+}
+.wizard-review-pick {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--cpsc-ink);
+}
+.wizard-abstain-badge { font-size: 0.76rem; }
+
+/* Post-Vote Copyable Receipt Card */
+.receipt-lead { margin: 0 0 14px; }
+.receipt-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--cpsc-divider);
+}
+.receipt-code-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--cpsc-muted);
+  margin-bottom: 3px;
+}
+.receipt-copy-btn.is-copied {
+  border-color: var(--cpsc-success-border);
+  background: var(--cpsc-success-soft);
+  color: #0f5132;
+}
+.receipt-confirmed-meta {
+  margin: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.receipt-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--cpsc-divider);
+}
+.receipt-actions-secondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.receipt-signout-form { margin-left: auto; }
+
+/* Candidates Directory Filter & Cards */
+.cand-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.filter-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--cpsc-surface);
+  border: 1px solid var(--cpsc-border);
+  border-radius: 10px;
+}
+.filter-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--cpsc-muted);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.filter-tab:hover { color: var(--cpsc-ink); }
+.filter-tab.is-active {
+  background: var(--csg-cobalt);
+  color: #ffffff;
+}
+.filter-tab-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  background: rgba(12, 26, 62, 0.08);
+  color: inherit;
+}
+.filter-tab.is-active .filter-tab-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.cand-toolbar-note {
+  font-size: 0.84rem;
+  color: var(--cpsc-muted);
+}
+.cand-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--cpsc-border);
+  border-radius: 10px;
+  background: var(--cpsc-surface);
+}
+.cand-card-body { flex: 1; min-width: 0; }
+.cand-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cand-card-name {
+  font-size: 1.04rem;
+  margin: 0;
+}
+.cand-card-party {
+  font-size: 0.83rem;
+  color: var(--csg-cobalt);
+  font-weight: 600;
+  margin-top: 3px;
+}
+.cand-card-meta {
+  font-size: 0.82rem;
+  color: var(--cpsc-muted);
+  margin-top: 2px;
+}
+.cand-card-platform {
+  margin: 8px 0 0;
+  font-size: 0.86rem;
+  color: var(--cpsc-ink-soft);
+}
+
+/* Tally & Official Results */
+.tally-race { margin-bottom: 22px; }
+.tally-race:last-child { margin-bottom: 0; }
+.tally-race-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.tally-race-head h3 { margin: 0; font-size: 1.06rem; }
+.tally-cand-row {
+  padding: 10px 0;
+  border-top: 1px solid var(--cpsc-divider);
+}
+.tally-cand-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tally-cand-party {
+  font-size: 0.82rem;
+  color: var(--cpsc-muted);
+}
+.winner-position {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #7c4a00;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.winner-name { font-weight: 700; margin-top: 2px; color: var(--cpsc-ink); }
+.winner-party { font-size: 0.82rem; color: var(--cpsc-muted); }
+.winner-stats { text-align: right; flex-shrink: 0; }
+.winner-votes { font-weight: 700; color: var(--cpsc-ink); }
+.winner-pct { font-size: 0.82rem; color: var(--cpsc-muted); }
+
 /* ============================================================
    RESPONSIVE BREAKPOINTS
    ============================================================ */
@@ -1770,10 +2142,18 @@ details.panel[open] > summary {
     grid-template-columns: 1fr;
     padding: 28px 24px;
   }
+  .hero-status-box {
+    border-left: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.16);
+    padding: 20px 0 0;
+  }
   .process-grid { grid-template-columns: 1fr; gap: 18px; }
   .auth-split { grid-template-columns: 1fr; }
+  .auth-aside,
+  .auth-body { grid-column: auto; grid-row: auto; }
   .auth-aside { padding: 24px; }
   .auth-body { padding: 26px 24px; }
+  .guest-main-auth { justify-content: flex-start; padding: 22px 16px 36px; }
   .meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -1785,17 +2165,30 @@ details.panel[open] > summary {
   .app-sidebar.open { transform: translateX(0); }
   .app-main { margin-left: 0; }
   .mobile-menu-btn { display: inline-flex; }
+  .mobile-signout-form { display: block; }
+  .mobile-bottom-nav { display: grid; }
   .app-topbar { padding: 12px 16px; }
   .topbar-meta { display: none; }
   .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
   .page-body { padding: 18px 16px 32px; }
+  .student-page-body { padding-bottom: 92px; }
   .guest-header { padding: 12px 16px; }
   .guest-main { padding: 22px 16px 36px; }
   .ballot-progress { top: 58px; flex-wrap: wrap; }
 }
 
 @media (max-width: 540px) {
-  .meta-grid { grid-template-columns: 1fr; }
+  .meta-grid,
+  .receipt-meta-grid,
+  .receipt-confirmed-meta { grid-template-columns: 1fr; }
+  .wizard-nav { flex-direction: column; align-items: stretch; }
+  .wizard-nav-left,
+  .wizard-nav-right { width: 100%; justify-content: stretch; }
+  .wizard-nav-left .btn,
+  .wizard-nav-right .btn { flex: 1; }
+  .receipt-actions { flex-direction: column; align-items: stretch; }
+  .receipt-signout-form { margin-left: 0; }
+  .receipt-signout-form .btn { width: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1807,7 +2200,7 @@ details.panel[open] > summary {
 }
 
 @media print {
-  .app-sidebar, .app-topbar, .sidebar-backdrop, .no-print { display: none !important; }
+  .app-sidebar, .app-topbar, .sidebar-backdrop, .mobile-bottom-nav, .no-print { display: none !important; }
   .app-main { margin-left: 0 !important; }
   body { background: #ffffff; }
   .panel { box-shadow: none; border: 1px solid #000000; break-inside: avoid; }
