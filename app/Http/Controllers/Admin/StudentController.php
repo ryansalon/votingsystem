@@ -8,14 +8,17 @@ use App\Models\PendingRequest;
 use App\Models\Student;
 use App\Services\ApprovalService;
 use App\Services\AuditService;
+use App\Services\RegistrarSpreadsheetService;
 use App\Services\RegistryService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\View\View;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class StudentController extends Controller
@@ -200,122 +203,219 @@ class StudentController extends Controller
             ->with('status', "{$count} pending student account(s) approved and activated.");
     }
 
-    public function importCsv(Request $request, AuditService $audit): RedirectResponse
-    {
-        $request->validate([
-            'csv_file' => ['required', 'file', 'mimes:csv,txt', 'max:5120'],
+    public function importCsv(
+        Request $request,
+        RegistrarSpreadsheetService $spreadsheet,
+        AuditService $audit
+    ): RedirectResponse {
+        $validated = $request->validate([
+            'csv_file' => ['required', 'file', 'extensions:xlsx,csv,txt', 'max:10240'],
+            'default_school_year' => ['nullable', 'regex:/^\d{4}-\d{4}$/'],
+            'default_semester' => ['nullable', 'in:1st,2nd'],
+            'default_password' => ['nullable', 'string', 'min:8', 'max:100'],
+            'update_existing' => ['nullable', 'boolean'],
         ]);
 
-        $path = $request->file('csv_file')->getRealPath();
-        $handle = fopen($path, 'r');
-        if ($handle === false) {
-            return back()->withErrors(['csv_file' => 'Unable to read the uploaded CSV file.']);
+        @set_time_limit(300);
+
+        $file = $request->file('csv_file');
+        $ext = strtolower((string) $file->getClientOriginalExtension());
+        if ($ext === '') {
+            $ext = strtolower((string) $file->extension());
         }
 
-        $header = fgetcsv($handle);
-        if (!$header) {
-            fclose($handle);
-            return back()->withErrors(['csv_file' => 'CSV file is empty.']);
+        try {
+            $rows = $spreadsheet->parseRows($file->getRealPath(), $ext);
+        } catch (RuntimeException $e) {
+            return back()->withInput($request->except('csv_file'))->withErrors(['csv_file' => $e->getMessage()]);
         }
 
-        // Normalize headers & strip UTF-8 BOM if present
-        $header[0] = preg_replace('/^\xEF\xBB\xBF/', '', (string)$header[0]);
-        $columns = array_map(fn ($h) => strtolower(trim((string)$h)), $header);
-        $required = ['student_id', 'first_name', 'last_name', 'institute_name', 'program_name', 'year_level', 'school_year', 'semester', 'password'];
+        if (empty($rows)) {
+            return back()->withInput($request->except('csv_file'))->withErrors(['csv_file' => 'Uploaded spreadsheet is empty.']);
+        }
+
+        $header = array_shift($rows);
+        $columns = array_map(fn ($h) => $spreadsheet->normalizeHeader((string) $h), $header);
+
+        $defaultSchoolYear = trim((string) ($validated['default_school_year'] ?? ''));
+        $defaultSemester = trim((string) ($validated['default_semester'] ?? ''));
+        $defaultPassword = (string) ($validated['default_password'] ?? '');
+        $updateExisting = $request->boolean('update_existing');
+
+        $required = ['student_id', 'first_name', 'last_name', 'institute_name', 'program_name', 'year_level'];
+        if ($defaultSchoolYear === '') {
+            $required[] = 'school_year';
+        }
+        if ($defaultSemester === '') {
+            $required[] = 'semester';
+        }
+        if ($defaultPassword === '') {
+            $required[] = 'password';
+        }
+
         $missing = array_diff($required, $columns);
         if (!empty($missing)) {
-            fclose($handle);
-            return back()->withErrors(['csv_file' => 'CSV missing required column(s): ' . implode(', ', $missing)]);
+            return back()->withInput($request->except('csv_file'))->withErrors([
+                'csv_file' => 'Spreadsheet missing required column(s): ' . implode(', ', $missing)
+                    . '. You can also fill the Default Term / Default Password fields if those columns are omitted from the Registrar file.',
+            ]);
         }
 
         $existingIds = Student::query()->pluck('student_id')->flip()->all();
+        $canonicalInstitutes = [];
+        foreach (Institute::query()->distinct()->pluck('institute_name') as $instName) {
+            $canonicalInstitutes[strtolower(trim((string) $instName))] = (string) $instName;
+        }
+
+        $seenInFile = [];
         $toInsert = [];
+        $toUpdate = [];
+        $hashCache = [];
         $skipped = 0;
         $errors = [];
         $lineNum = 1;
 
-        while (($row = fgetcsv($handle)) !== false) {
+        foreach ($rows as $row) {
             $lineNum++;
-            if (count(array_filter($row, fn ($v) => trim((string)$v) !== '')) === 0) {
+            if (count(array_filter($row, fn ($v) => trim((string) $v) !== '')) === 0) {
                 continue;
             }
             $assoc = [];
             foreach ($columns as $idx => $col) {
-                $assoc[$col] = trim((string)($row[$idx] ?? ''));
+                if ($col !== '' && !isset($assoc[$col])) {
+                    $assoc[$col] = trim((string) ($row[$idx] ?? ''));
+                }
             }
 
             $sid = $assoc['student_id'] ?? '';
             if (!preg_match('/^\d{2}-\d{4}$/', $sid)) {
-                $errors[] = "Line {$lineNum}: invalid Student ID '{$sid}' (expected ##-####).";
+                $errors[] = "Row {$lineNum}: invalid Student ID '{$sid}' (expected ##-####).";
                 continue;
             }
-            if (isset($existingIds[$sid])) {
+            if (isset($seenInFile[$sid])) {
                 $skipped++;
                 continue;
             }
-            if (($assoc['first_name'] ?? '') === '' || ($assoc['last_name'] ?? '') === '') {
-                $errors[] = "Line {$lineNum} ({$sid}): missing first or last name.";
+            $seenInFile[$sid] = true;
+
+            $alreadyExists = isset($existingIds[$sid]);
+            if ($alreadyExists && !$updateExisting) {
+                $skipped++;
                 continue;
             }
-            if (($assoc['institute_name'] ?? '') === '' || ($assoc['program_name'] ?? '') === '') {
-                $errors[] = "Line {$lineNum} ({$sid}): missing institute or program.";
+
+            $firstName = $assoc['first_name'] ?? '';
+            $lastName = $assoc['last_name'] ?? '';
+            if ($firstName === '' || $lastName === '') {
+                $errors[] = "Row {$lineNum} ({$sid}): missing first or last name.";
                 continue;
             }
-            $yearLevel = (int)($assoc['year_level'] ?? 0);
+
+            $rawInstitute = $assoc['institute_name'] ?? '';
+            $programName = $assoc['program_name'] ?? '';
+            if ($rawInstitute === '' || $programName === '') {
+                $errors[] = "Row {$lineNum} ({$sid}): missing institute or program.";
+                continue;
+            }
+            $instituteName = $canonicalInstitutes[strtolower($rawInstitute)] ?? $rawInstitute;
+
+            $yearLevel = $spreadsheet->parseYearLevel($assoc['year_level'] ?? '');
             if ($yearLevel < 1 || $yearLevel > 6) {
-                $errors[] = "Line {$lineNum} ({$sid}): year_level must be 1–6.";
+                $errors[] = "Row {$lineNum} ({$sid}): year_level must be 1–6.";
                 continue;
             }
-            if (!preg_match('/^\d{4}-\d{4}$/', $assoc['school_year'] ?? '')) {
-                $errors[] = "Line {$lineNum} ({$sid}): school_year must match YYYY-YYYY.";
+
+            $schoolYear = ($assoc['school_year'] ?? '') !== '' ? $assoc['school_year'] : $defaultSchoolYear;
+            if (!preg_match('/^\d{4}-\d{4}$/', $schoolYear)) {
+                $errors[] = "Row {$lineNum} ({$sid}): school_year must match YYYY-YYYY.";
                 continue;
             }
-            if (!in_array($assoc['semester'] ?? '', ['1st', '2nd'], true)) {
-                $errors[] = "Line {$lineNum} ({$sid}): semester must be '1st' or '2nd'.";
+
+            $semesterRaw = ($assoc['semester'] ?? '') !== '' ? $assoc['semester'] : $defaultSemester;
+            $semester = $spreadsheet->normalizeSemester($semesterRaw);
+            if (!in_array($semester, ['1st', '2nd'], true)) {
+                $errors[] = "Row {$lineNum} ({$sid}): semester must be '1st' or '2nd'.";
                 continue;
             }
-            if (strlen($assoc['password'] ?? '') < 8) {
-                $errors[] = "Line {$lineNum} ({$sid}): initial password must be at least 8 characters.";
+
+            if ($alreadyExists && $updateExisting) {
+                $toUpdate[] = [
+                    'student_id' => $sid,
+                    'first_name' => $firstName,
+                    'middle_name' => $assoc['middle_name'] ?? '',
+                    'last_name' => $lastName,
+                    'institute_name' => $instituteName,
+                    'program_name' => $programName,
+                    'year_level' => $yearLevel,
+                    'school_year' => $schoolYear,
+                    'semester' => $semester,
+                    'status' => 'active',
+                ];
                 continue;
+            }
+
+            $rawPassword = ($assoc['password'] ?? '') !== '' ? $assoc['password'] : $defaultPassword;
+            if (strlen($rawPassword) < 8) {
+                $errors[] = "Row {$lineNum} ({$sid}): initial password must be at least 8 characters.";
+                continue;
+            }
+
+            if (!isset($hashCache[$rawPassword])) {
+                $hashCache[$rawPassword] = Hash::make($rawPassword);
             }
 
             $existingIds[$sid] = true;
             $toInsert[] = [
                 'student_id' => $sid,
-                'first_name' => $assoc['first_name'],
+                'first_name' => $firstName,
                 'middle_name' => $assoc['middle_name'] ?? '',
-                'last_name' => $assoc['last_name'],
-                'institute_name' => $assoc['institute_name'],
-                'program_name' => $assoc['program_name'],
+                'last_name' => $lastName,
+                'institute_name' => $instituteName,
+                'program_name' => $programName,
                 'year_level' => $yearLevel,
-                'school_year' => $assoc['school_year'],
-                'semester' => $assoc['semester'],
-                'password_hash' => Hash::make($assoc['password']),
+                'school_year' => $schoolYear,
+                'semester' => $semester,
+                'password_hash' => $hashCache[$rawPassword],
                 'status' => 'active',
                 'created_at' => now(),
             ];
         }
-        fclose($handle);
 
         $imported = 0;
-        if (!empty($toInsert)) {
-            DB::transaction(function () use ($toInsert, &$imported): void {
-                foreach (array_chunk($toInsert, 100) as $chunk) {
+        $updatedCount = 0;
+        if (!empty($toInsert) || !empty($toUpdate)) {
+            DB::transaction(function () use ($toInsert, $toUpdate, &$imported, &$updatedCount): void {
+                foreach (array_chunk($toInsert, 50) as $chunk) {
                     Student::query()->insert($chunk);
                     $imported += count($chunk);
+                }
+                foreach ($toUpdate as $u) {
+                    $sid = $u['student_id'];
+                    unset($u['student_id']);
+                    $updatedCount += Student::query()->where('student_id', $sid)->update($u);
                 }
             });
         }
 
         $this->clearCountCaches();
-        $audit->log('student.csv_imported', 'student', null, [
+        $isExcel = $ext === 'xlsx';
+        $audit->log($isExcel ? 'student.excel_imported' : 'student.csv_imported', 'student', null, [
+            'format' => $isExcel ? 'xlsx' : 'csv',
             'imported' => $imported,
+            'updated_verified' => $updatedCount,
             'skipped_duplicates' => $skipped,
             'error_rows' => count($errors),
         ], $request);
 
+        $label = $isExcel ? 'Excel' : 'CSV';
+        $summaryParts = ["{$imported} enrolled student(s) imported as active"];
+        if ($updatedCount > 0) {
+            $summaryParts[] = "{$updatedCount} existing student(s) re-verified for the semester";
+        }
+        $summaryParts[] = "{$skipped} duplicate(s) skipped";
+
         $redirect = redirect()->route('admin.students.index')
-            ->with('status', "CSV import complete: {$imported} student(s) imported, {$skipped} duplicate(s) skipped.");
+            ->with('status', "Registrar {$label} import complete: " . implode(', ', $summaryParts) . '.');
 
         if (!empty($errors)) {
             $preview = array_slice($errors, 0, 5);
@@ -336,6 +436,28 @@ class StudentController extends Controller
             fputcsv($out, ['26-0001', 'Maria', 'L', 'Santos', 'Institute of Engineering and Computer Studies', 'BS Information Technology', '3', date('Y') . '-' . (date('Y') + 1), '1st', 'TempPass2026!']);
             fclose($out);
         }, 'cpsc_students_import_template.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    public function importExcelTemplate(RegistrarSpreadsheetService $spreadsheet): Response
+    {
+        $sy = date('Y') . '-' . (date('Y') + 1);
+        $sampleInstitute = Institute::query()->orderBy('institute_name')->first();
+        $instName = $sampleInstitute?->institute_name ?? 'Institute of Engineering and Computer Studies';
+        $progName = $sampleInstitute?->program_name ?? 'BS Information Technology';
+
+        $binary = $spreadsheet->buildXlsxTemplate(
+            ['student_id', 'first_name', 'middle_name', 'last_name', 'institute_name', 'program_name', 'year_level', 'school_year', 'semester', 'password'],
+            [
+                ['26-0001', 'Maria', 'L', 'Santos', $instName, $progName, '3', $sy, '1st', 'TempPass2026!'],
+                ['26-0002', 'Juan', 'D', 'Dela Cruz', $instName, $progName, '2', $sy, '1st', 'TempPass2026!'],
+            ]
+        );
+
+        return response($binary, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition' => 'attachment; filename="cpsc_registrar_students_template.xlsx"',
+            'Cache-Control' => 'no-store, no-cache',
+        ]);
     }
 
     public function destroy(Request $request, Student $student, ApprovalService $approvalService, AuditService $audit): RedirectResponse
