@@ -1605,6 +1605,164 @@ details.panel[open] > summary {
 }
 
 /* ============================================================
+   ONBOARDING, RECEIPT, STUDENT PORTAL & BALLOT WIZARD
+   ============================================================ */
+.signup-panel {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 30px 32px;
+}
+.signup-title { font-size: 1.7rem; margin-bottom: 6px; }
+.signup-sub {
+  margin: 0 0 18px;
+  color: var(--cpsc-muted);
+  font-size: 0.93rem;
+}
+.signup-registrar-note { margin-bottom: 18px; }
+.form-label-optional { font-weight: 400; color: var(--cpsc-muted); }
+.grid-span-full { grid-column: 1 / -1; }
+.signup-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--cpsc-divider);
+}
+.pw-check-ok { color: #0f5132; font-weight: 600; }
+.pw-check-warn { color: var(--csg-crimson); font-weight: 600; }
+
+.receipt-panel {
+  max-width: 600px;
+  margin: 12px auto;
+  padding: 28px 30px;
+}
+.receipt-panel-title { font-size: 1.65rem; margin-bottom: 6px; }
+.receipt-panel-sub {
+  margin: 0 0 20px;
+  color: var(--cpsc-muted);
+  font-size: 0.92rem;
+}
+.receipt-input {
+  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.receipt-result-wrap { margin-top: 22px; }
+.receipt-ticket-flush { margin: 0; }
+.receipt-alert-flush { margin-bottom: 0; }
+.receipt-meta-grid {
+  margin: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Mobile Fixed Bottom Navigation (Student Portal) */
+.mobile-bottom-nav {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 35;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(8px);
+  border-top: 1px solid var(--cpsc-border);
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -4px 18px rgba(12, 26, 62, 0.08);
+}
+.mobile-bottom-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 48px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--cpsc-muted);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.mobile-bottom-link .icon { width: 19px; height: 19px; }
+.mobile-bottom-link:hover {
+  background: var(--cpsc-surface-subtle);
+  color: var(--cpsc-ink);
+}
+.mobile-bottom-link.active {
+  background: var(--csg-cobalt-soft);
+  color: var(--csg-cobalt);
+}
+
+/* Shared Dashboard & Panel Helpers */
+.banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.confirmed-banner-lead {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.confirmed-seal {
+  width: 46px;
+  height: 46px;
+  object-fit: contain;
+  background: transparent;
+  flex-shrink: 0;
+}
+.meta-grid-flush { margin: 0; }
+.alert-flush { margin-bottom: 0; }
+.row-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.row-sub {
+  font-size: 0.84rem;
+  color: var(--cpsc-muted);
+  margin-top: 4px;
+}
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.panel-empty {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--cpsc-muted);
+}
+.filter-panel {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+}
+.filter-panel-field {
+  flex: 1;
+  min-width: 240px;
+}
+.filter-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ============================================================
    RESPONSIVE BREAKPOINTS
    ============================================================ */
 @media (max-width: 960px) {
