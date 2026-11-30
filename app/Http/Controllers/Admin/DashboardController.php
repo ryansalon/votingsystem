@@ -62,13 +62,30 @@ class DashboardController extends Controller
                 ->get()
             : collect();
 
+        $instituteBreakdown = Student::query()
+            ->select('institute_name')
+            ->selectRaw('COUNT(*) as total')
+            ->selectRaw("SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) as active_count")
+            ->selectRaw("SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending_count")
+            ->groupBy('institute_name')
+            ->orderByDesc('total')
+            ->get();
+
+        $recentElections = Election::query()
+            ->withCount('ballots')
+            ->orderByDesc('start_at')
+            ->limit(3)
+            ->get();
+
         return view('admin.dashboard', compact(
             'user',
             'stats',
             'activeElection',
             'liveTally',
             'approvalHistory',
-            'staffNotifications'
+            'staffNotifications',
+            'instituteBreakdown',
+            'recentElections'
         ));
     }
 }
