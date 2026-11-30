@@ -13,6 +13,8 @@ use Illuminate\View\View;
 
 class StaffAdminAuthController extends Controller
 {
+    private const DUMMY_BCRYPT_HASH = '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi';
+
     public function showLogin(): View|RedirectResponse
     {
         if (Auth::guard('web')->check()) {
@@ -29,23 +31,30 @@ class StaffAdminAuthController extends Controller
             'role' => ['required', 'in:admin,staff'],
         ]);
 
-        $key = 'staff-login:' . strtolower($validated['username']) . '|' . $request->ip();
+        $username = trim($validated['username']);
+        $key = 'staff-login:' . strtolower($username) . '|' . $request->ip();
         if (RateLimiter::tooManyAttempts($key, 5)) {
             $mins = max(1, (int)ceil(RateLimiter::availableIn($key) / 60));
             return back()
-                ->withInput($request->only('username', 'role'))
+                ->withInput(['username' => $username, 'role' => $validated['role']])
+                ->with('auth_error_kind', 'throttle')
                 ->withErrors(['username' => "Too many failed login attempts. Try again in {$mins} minute(s)."]);
         }
 
         $user = User::query()
-            ->where('username', $validated['username'])
+            ->where('username', $username)
             ->where('role', $validated['role'])
             ->first();
 
-        if (!$user || !Hash::check($validated['password'], $user->password_hash)) {
+        $passwordMatches = $user
+            ? Hash::check($validated['password'], $user->password_hash)
+            : Hash::check($validated['password'], self::DUMMY_BCRYPT_HASH) && false;
+
+        if (!$user || !$passwordMatches) {
             RateLimiter::hit($key, 600);
             return back()
-                ->withInput($request->only('username', 'role'))
+                ->withInput(['username' => $username, 'role' => $validated['role']])
+                ->with('auth_error_kind', 'credentials')
                 ->withErrors(['username' => 'Invalid username, password, or selected role.']);
         }
 
