@@ -1,52 +1,42 @@
 @extends('layouts.guest')
 
-@section('title', 'Admin & Staff Login — CPSC Voting System')
+@section('title', 'Election Officials Sign In — CPSC Voting System')
+@section('main_class', 'guest-main-auth')
+@section('inline_alerts', '1')
 
 @section('content')
+  @php
+    $isFieldError = !session('auth_error_kind');
+    $usernameInvalid = $isFieldError && $errors->has('username');
+    $passwordInvalid = $isFieldError && $errors->has('password');
+  @endphp
+
   <div class="auth-split">
-    <aside class="auth-aside">
-      <div>
-        <div class="auth-seal-row">
-          <img src="{{ asset('cpsc logo2.png') }}" alt="Camiguin Polytechnic State College Logo" width="58" height="58">
-          <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC Central Student Government Logo" width="58" height="58">
-        </div>
-        <div class="auth-accent-rule" aria-hidden="true"></div>
-        <h2>Election Officials Console</h2>
-        <p>Authorized management portal for CPSC CSG Commission on Elections administrators and staff operators.</p>
-
-        <ul class="auth-checklist">
-          <li>
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-            <span>Role-scoped controls for Administrators &amp; Staff</span>
-          </li>
-          <li>
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-            <span>Registrar CSV voter import &amp; approval queue auditing</span>
-          </li>
-          <li>
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-            <span>Real-time canvass tally &amp; security audit log</span>
-          </li>
-        </ul>
-      </div>
-
-      <div class="auth-aside-note">
-        All official actions are recorded in the immutable security audit log.
-      </div>
-    </aside>
-
     <div class="auth-body">
-      <nav class="auth-portal-tabs" aria-label="Switch Login Portal">
-        <a href="{{ route('student.login') }}" class="auth-portal-tab">Student Voter</a>
-        <a href="{{ route('staff.login') }}" class="auth-portal-tab active" aria-current="page">Election Officials</a>
-      </nav>
-
       <h1>Officials Sign In</h1>
       <p class="auth-sub">Select your assigned role and enter your official credentials.</p>
 
-      <form method="POST" action="{{ route('staff.login.post') }}" id="staffLoginForm">
+      @if (session('status'))
+        <div class="alert alert-success auth-alert" role="status">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <div class="alert-body">{{ session('status') }}</div>
+        </div>
+      @endif
+
+      @if ($errors->any())
+        <div class="alert alert-danger auth-alert" id="authAlert" role="alert" tabindex="-1" data-autofocus-alert>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <div class="alert-body">
+            @foreach ($errors->all() as $error)
+              <div>{{ $error }}</div>
+            @endforeach
+          </div>
+        </div>
+      @endif
+
+      <form method="POST" action="{{ route('staff.login.post') }}" id="staffLoginForm" data-auth-form>
         @csrf
-        <fieldset style="border:0; padding:0; margin:0 0 14px;">
+        <fieldset class="auth-role-fieldset">
           <legend class="form-label">Account Role</legend>
           <div class="role-switch">
             <div>
@@ -72,13 +62,21 @@
             id="username"
             name="username"
             type="text"
-            class="form-control @error('username') is-invalid @enderror"
+            class="form-control {{ $usernameInvalid ? 'is-invalid' : '' }}"
             value="{{ old('username') }}"
             placeholder="Enter official username"
+            maxlength="100"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
             autocomplete="username"
+            @if ($usernameInvalid) aria-invalid="true" aria-describedby="username_error" @endif
             required
-            autofocus
+            @if (!$errors->any()) autofocus @endif
           >
+          @if ($usernameInvalid)
+            <span class="form-error" id="username_error">{{ $errors->first('username') }}</span>
+          @endif
         </div>
 
         <div class="form-group">
@@ -88,52 +86,73 @@
               id="password"
               name="password"
               type="password"
-              class="form-control @error('password') is-invalid @enderror"
+              class="form-control {{ $passwordInvalid ? 'is-invalid' : '' }}"
               autocomplete="current-password"
+              @if ($passwordInvalid) aria-invalid="true" aria-describedby="password_error" @endif
               required
             >
             <button type="button" class="pw-toggle-btn" aria-label="Show password" aria-pressed="false" data-toggle-pw="password">
               <svg class="icon icon-sm icon-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-              <svg class="icon icon-sm icon-eye-off" viewBox="0 0 24 24" aria-hidden="true" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              <svg class="icon icon-sm icon-eye-off is-hidden" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
             </button>
           </div>
+          <span class="form-hint caps-warning is-hidden" data-caps-hint="password" role="status">Caps Lock is on.</span>
+          @if ($passwordInvalid)
+            <span class="form-error" id="password_error">{{ $errors->first('password') }}</span>
+          @endif
         </div>
 
-        <div style="display:flex; justify-content:flex-end; margin:-4px 0 20px; font-size:0.84rem;">
+        <div class="auth-utility-row auth-utility-row-end">
           <a href="{{ route('password.help', ['role' => 'staff']) }}">Forgot password?</a>
         </div>
 
-        <button type="submit" class="btn btn-primary btn-block btn-lg" id="staffSubmitBtn">Sign In to Console</button>
+        <button
+          type="submit"
+          class="btn btn-primary btn-block btn-lg"
+          id="staffSubmitBtn"
+          data-submit-btn
+          data-loading-label="Signing in..."
+        >Sign In to Console</button>
       </form>
-    </div>
-  </div>
 
-  <script>
-    (function () {
-      document.querySelectorAll('[data-toggle-pw]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const input = document.getElementById(btn.getAttribute('data-toggle-pw'));
-          if (!input) return;
-          const show = input.type === 'password';
-          input.type = show ? 'text' : 'password';
-          btn.setAttribute('aria-pressed', show ? 'true' : 'false');
-          btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
-          const eye = btn.querySelector('.icon-eye');
-          const eyeOff = btn.querySelector('.icon-eye-off');
-          if (eye && eyeOff) {
-            eye.style.display = show ? 'none' : 'block';
-            eyeOff.style.display = show ? 'block' : 'none';
-          }
-        });
-      });
-      const form = document.getElementById('staffLoginForm');
-      const submitBtn = document.getElementById('staffSubmitBtn');
-      if (form && submitBtn) {
-        form.addEventListener('submit', () => {
-          submitBtn.disabled = true;
-          submitBtn.textContent = 'Signing in...';
-        });
-      }
-    })();
-  </script>
+      <div class="auth-footer-links">
+        <p class="auth-footer-secondary">
+          Student voter? <a href="{{ route('student.login') }}">Sign in to the voter portal</a>
+        </p>
+      </div>
+    </div>
+
+    <aside class="auth-aside" aria-label="Election officials console information">
+      <div>
+        <div class="auth-accent-rule" aria-hidden="true"></div>
+        <h2>Election Officials Console</h2>
+        <p>Authorized management portal for CPSC CSG Commission on Elections administrators and staff operators.</p>
+
+        <ul class="auth-checklist">
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Role-scoped controls for Administrators and Staff</span>
+          </li>
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Registrar CSV voter import and approval queue auditing</span>
+          </li>
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Real-time canvass tally and security audit log</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="auth-aside-footer">
+        <div class="auth-aside-note">
+          All official actions are recorded in the immutable security audit log.
+        </div>
+      </div>
+    </aside>
+  </div>
 @endsection
+
+@push('scripts')
+  <script src="{{ asset('js/auth.js') }}" defer></script>
+@endpush

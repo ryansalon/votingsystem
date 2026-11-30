@@ -1,62 +1,41 @@
 @extends('layouts.guest')
 
-@section('title', 'Student Login — CPSC Voting System')
+@section('title', 'Student Sign In — CPSC Voting System')
+@section('main_class', 'guest-main-auth')
+@section('inline_alerts', '1')
 
 @section('content')
+  @php
+    $isFieldError = !session('auth_error_kind');
+    $studentIdInvalid = $isFieldError && $errors->has('student_id');
+    $passwordInvalid = $isFieldError && $errors->has('password');
+    $pollsOpen = $activeElections->isNotEmpty();
+  @endphp
+
   <div class="auth-split">
-    <aside class="auth-aside">
-      <div>
-        <div class="auth-seal-row">
-          <img src="{{ asset('cpsc logo2.png') }}" alt="Camiguin Polytechnic State College Logo" width="58" height="58">
-          <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC Central Student Government Logo" width="58" height="58">
-        </div>
-        <div class="auth-accent-rule" aria-hidden="true"></div>
-        <h2>Student Voter Portal</h2>
-        <p>Sign in with your verified CPSC Student ID to access eligible campus and institute races, cast your secret ballot, and verify your confirmation code.</p>
-
-        <ul class="auth-checklist">
-          <li>
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-            <span>Split-ledger privacy — Student ID is never stored with votes</span>
-          </li>
-          <li>
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-            <span>Automatic term and institute eligibility verification</span>
-          </li>
-          <li>
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-            <span>Instant 12-character anonymous receipt verification</span>
-          </li>
-        </ul>
-      </div>
-
-      @if ($activeElections->isNotEmpty())
-        <div class="auth-aside-status">
-          <div style="display:flex; align-items:center; gap:7px; font-weight:700; color:#ffffff; margin-bottom:4px;">
-            <span class="live-dot" aria-hidden="true"></span>
-            <span>Polls Currently Open</span>
-          </div>
-          @foreach ($activeElections as $el)
-            <div class="tabular" style="color:#d6e2f7;">{{ $el->name }} · ends {{ $el->end_at->format('M j, g:i A') }}</div>
-          @endforeach
-        </div>
-      @else
-        <div class="auth-aside-note">
-          Already voted? <a href="{{ route('receipt.verify') }}" style="color:#ffffff; font-weight:600;">Verify your receipt code</a>
-        </div>
-      @endif
-    </aside>
-
     <div class="auth-body">
-      <nav class="auth-portal-tabs" aria-label="Switch Login Portal">
-        <a href="{{ route('student.login') }}" class="auth-portal-tab active" aria-current="page">Student Voter</a>
-        <a href="{{ route('staff.login') }}" class="auth-portal-tab">Election Officials</a>
-      </nav>
-
       <h1>Student Sign In</h1>
       <p class="auth-sub">Enter your CPSC Student ID and password to continue.</p>
 
-      <form method="POST" action="{{ route('student.login.post') }}" id="studentLoginForm">
+      @if (session('status'))
+        <div class="alert alert-success auth-alert" role="status">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <div class="alert-body">{{ session('status') }}</div>
+        </div>
+      @endif
+
+      @if ($errors->any())
+        <div class="alert alert-danger auth-alert" id="authAlert" role="alert" tabindex="-1" data-autofocus-alert>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <div class="alert-body">
+            @foreach ($errors->all() as $error)
+              <div>{{ $error }}</div>
+            @endforeach
+          </div>
+        </div>
+      @endif
+
+      <form method="POST" action="{{ route('student.login.post') }}" id="studentLoginForm" data-auth-form>
         @csrf
         <div class="form-group">
           <label for="student_id" class="form-label">Student ID</label>
@@ -64,13 +43,23 @@
             id="student_id"
             name="student_id"
             type="text"
-            class="form-control tabular @error('student_id') is-invalid @enderror"
+            class="form-control tabular {{ $studentIdInvalid ? 'is-invalid' : '' }}"
             value="{{ old('student_id') }}"
             placeholder="e.g., 25-0001"
+            maxlength="20"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
             autocomplete="username"
+            aria-describedby="{{ $studentIdInvalid ? 'student_id_hint student_id_error' : 'student_id_hint' }}"
+            @if ($studentIdInvalid) aria-invalid="true" @endif
             required
-            autofocus
+            @if (!$errors->any()) autofocus @endif
           >
+          <span class="form-hint" id="student_id_hint">Format: YY-NNNN (e.g., 25-0001)</span>
+          @if ($studentIdInvalid)
+            <span class="form-error" id="student_id_error">{{ $errors->first('student_id') }}</span>
+          @endif
         </div>
 
         <div class="form-group">
@@ -80,59 +69,97 @@
               id="password"
               name="password"
               type="password"
-              class="form-control @error('password') is-invalid @enderror"
+              class="form-control {{ $passwordInvalid ? 'is-invalid' : '' }}"
               autocomplete="current-password"
+              @if ($passwordInvalid) aria-invalid="true" aria-describedby="password_error" @endif
               required
             >
             <button type="button" class="pw-toggle-btn" aria-label="Show password" aria-pressed="false" data-toggle-pw="password">
               <svg class="icon icon-sm icon-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-              <svg class="icon icon-sm icon-eye-off" viewBox="0 0 24 24" aria-hidden="true" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              <svg class="icon icon-sm icon-eye-off is-hidden" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
             </button>
           </div>
+          <span class="form-hint caps-warning is-hidden" data-caps-hint="password" role="status">Caps Lock is on.</span>
+          @if ($passwordInvalid)
+            <span class="form-error" id="password_error">{{ $errors->first('password') }}</span>
+          @endif
         </div>
 
-        <div style="display:flex; justify-content:space-between; align-items:center; margin:-4px 0 20px; font-size:0.84rem;">
+        <div class="auth-utility-row">
           <span class="text-muted">Using a lab PC? Sign out after voting.</span>
           <a href="{{ route('password.help') }}">Forgot password?</a>
         </div>
 
-        <button type="submit" class="btn btn-primary btn-block btn-lg" id="loginSubmitBtn">Sign In to Vote</button>
+        <button
+          type="submit"
+          class="btn btn-primary btn-block btn-lg"
+          id="loginSubmitBtn"
+          data-submit-btn
+          data-loading-label="Signing in..."
+        >{{ $pollsOpen ? 'Sign In to Vote' : 'Sign In to Portal' }}</button>
       </form>
 
-      @if (config('voting.allow_student_signup', true))
-        <p style="margin:20px 0 0; text-align:center; font-size:0.88rem; color:var(--cpsc-muted);">
-          New CPSC student? <a href="{{ route('student.signup') }}" style="font-weight:600;">Register your voter account</a>
+      <div class="auth-footer-links">
+        @if (config('voting.allow_student_signup', true))
+          <p class="auth-footer-primary">
+            New CPSC student? <a href="{{ route('student.signup') }}" class="auth-footer-cta">Register your voter account</a>
+          </p>
+        @endif
+        <p class="auth-footer-secondary">
+          Election official? <a href="{{ route('staff.login') }}">Sign in to the officials console</a>
         </p>
-      @endif
+      </div>
     </div>
-  </div>
 
-  <script>
-    (function () {
-      document.querySelectorAll('[data-toggle-pw]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const input = document.getElementById(btn.getAttribute('data-toggle-pw'));
-          if (!input) return;
-          const show = input.type === 'password';
-          input.type = show ? 'text' : 'password';
-          btn.setAttribute('aria-pressed', show ? 'true' : 'false');
-          btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
-          const eye = btn.querySelector('.icon-eye');
-          const eyeOff = btn.querySelector('.icon-eye-off');
-          if (eye && eyeOff) {
-            eye.style.display = show ? 'none' : 'block';
-            eyeOff.style.display = show ? 'block' : 'none';
-          }
-        });
-      });
-      const form = document.getElementById('studentLoginForm');
-      const submitBtn = document.getElementById('loginSubmitBtn');
-      if (form && submitBtn) {
-        form.addEventListener('submit', () => {
-          submitBtn.disabled = true;
-          submitBtn.textContent = 'Signing in...';
-        });
-      }
-    })();
-  </script>
+    <aside class="auth-aside" aria-label="Voter portal information">
+      <div>
+        <div class="auth-accent-rule" aria-hidden="true"></div>
+        <h2>Student Voter Portal</h2>
+        <p>Sign in with your verified CPSC Student ID to view your eligible campus and institute races and cast your secret ballot.</p>
+
+        <ul class="auth-checklist">
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Secret ballot — your Student ID is never linked to your vote choices</span>
+          </li>
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Automatic eligibility — only races for your term and institute appear</span>
+          </li>
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>Anonymous receipt — confirm your vote was recorded with a 12-character code</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="auth-aside-footer">
+        <div class="auth-aside-status">
+          @if ($pollsOpen)
+            <div class="auth-aside-status-head">
+              <span class="status-dot status-dot-open" aria-hidden="true"></span>
+              <span>Polls Currently Open</span>
+            </div>
+            @foreach ($activeElections as $el)
+              <div class="auth-aside-election tabular">{{ $el->name }} · closes {{ $el->end_at->format('M j, g:i A') }}</div>
+            @endforeach
+          @else
+            <div class="auth-aside-status-head">
+              <span class="status-dot status-dot-closed" aria-hidden="true"></span>
+              <span>No Polls Currently Open</span>
+            </div>
+            <div class="auth-aside-election">You can still sign in to check your voter approval status or review past results.</div>
+          @endif
+        </div>
+
+        <div class="auth-aside-note">
+          Already voted? <a href="{{ route('receipt.verify') }}" class="auth-aside-link">Verify your receipt code</a>
+        </div>
+      </div>
+    </aside>
+  </div>
 @endsection
+
+@push('scripts')
+  <script src="{{ asset('js/auth.js') }}" defer></script>
+@endpush

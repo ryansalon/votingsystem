@@ -15,6 +15,8 @@ use Illuminate\View\View;
 
 class StudentAuthController extends Controller
 {
+    private const DUMMY_BCRYPT_HASH = '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi';
+
     public function showLogin(): View|RedirectResponse
     {
         if (Auth::guard('student')->check()) {
@@ -37,19 +39,26 @@ class StudentAuthController extends Controller
             'password' => ['required', 'string'],
         ]);
 
-        $key = 'student-login:' . strtolower($validated['student_id']) . '|' . $request->ip();
+        $studentId = trim($validated['student_id']);
+        $key = 'student-login:' . strtolower($studentId) . '|' . $request->ip();
         if (RateLimiter::tooManyAttempts($key, 5)) {
             $mins = max(1, (int)ceil(RateLimiter::availableIn($key) / 60));
             return back()
-                ->withInput($request->only('student_id'))
+                ->withInput(['student_id' => $studentId])
+                ->with('auth_error_kind', 'throttle')
                 ->withErrors(['student_id' => "Too many failed login attempts. Try again in {$mins} minute(s)."]);
         }
 
-        $student = Student::query()->find($validated['student_id']);
-        if (!$student || !Hash::check($validated['password'], $student->password_hash)) {
+        $student = Student::query()->find($studentId);
+        $passwordMatches = $student
+            ? Hash::check($validated['password'], $student->password_hash)
+            : Hash::check($validated['password'], self::DUMMY_BCRYPT_HASH) && false;
+
+        if (!$student || !$passwordMatches) {
             RateLimiter::hit($key, 600);
             return back()
-                ->withInput($request->only('student_id'))
+                ->withInput(['student_id' => $studentId])
+                ->with('auth_error_kind', 'credentials')
                 ->withErrors(['student_id' => 'Invalid Student ID or password.']);
         }
 
@@ -57,13 +66,15 @@ class StudentAuthController extends Controller
 
         if ($student->status === 'pending') {
             return back()
-                ->withInput($request->only('student_id'))
+                ->withInput(['student_id' => $studentId])
+                ->with('auth_error_kind', 'status')
                 ->withErrors(['student_id' => 'Your registration is pending administrator approval. Please check back later.']);
         }
 
         if ($student->status !== 'active') {
             return back()
-                ->withInput($request->only('student_id'))
+                ->withInput(['student_id' => $studentId])
+                ->with('auth_error_kind', 'status')
                 ->withErrors(['student_id' => 'Your student account is inactive. Contact the CPSC CSG office for assistance.']);
         }
 
@@ -80,6 +91,7 @@ class StudentAuthController extends Controller
         }
         if (!config('voting.allow_student_signup', true)) {
             return redirect()->route('student.login')
+                ->with('auth_error_kind', 'closed')
                 ->withErrors(['student_id' => 'Student self-registration is currently closed by the CPSC CSG administrator.']);
         }
 
@@ -99,6 +111,7 @@ class StudentAuthController extends Controller
     {
         if (!config('voting.allow_student_signup', true)) {
             return redirect()->route('student.login')
+                ->with('auth_error_kind', 'closed')
                 ->withErrors(['student_id' => 'Student self-registration is currently closed by the CPSC CSG administrator.']);
         }
         $validated = $request->validate([

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=csg-navy">
+  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=csg-navy-3">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -22,7 +22,7 @@
     <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
     <aside class="app-sidebar" id="appSidebar" aria-label="Student Navigation">
       <div class="brand-bar">
-        <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC CSG Logo" width="42" height="42">
+        <img src="{{ asset('images/seal-csg.png') }}" alt="CPSC CSG Logo" width="42" height="42">
         <div>
           <p class="brand-title">CPSC CSG</p>
           <p class="brand-sub">Student Voter Portal</p>
@@ -52,7 +52,7 @@
         <a href="{{ route('student.tally') }}" class="nav-link {{ request()->routeIs('student.tally') ? 'active' : '' }}" @if(request()->routeIs('student.tally')) aria-current="page" @endif>
           <span class="nav-link-main">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-            <span>Live Tally</span>
+            <span>Live Turnout</span>
           </span>
         </a>
         <a href="{{ route('student.results') }}" class="nav-link {{ request()->routeIs('student.results') ? 'active' : '' }}" @if(request()->routeIs('student.results')) aria-current="page" @endif>
@@ -106,12 +106,18 @@
           </button>
           <h1 class="topbar-title">@yield('page_title', 'Student Portal')</h1>
         </div>
-        <div class="topbar-meta">
-          <span class="topbar-chip">{{ $studentUser?->institute_name }}</span>
+        <div class="topbar-right">
+          <div class="topbar-meta">
+            <span class="topbar-chip">{{ $studentUser?->institute_name }}</span>
+          </div>
+          <form method="POST" action="{{ route('student.logout') }}" class="mobile-signout-form no-print">
+            @csrf
+            <button type="submit" class="btn btn-secondary btn-sm">Sign Out</button>
+          </form>
         </div>
       </header>
 
-      <main class="page-body" id="main-content">
+      <main class="page-body student-page-body" id="main-content">
         @if (session('status'))
           <div class="alert alert-success" role="status">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
@@ -133,20 +139,27 @@
       </main>
     </div>
   </div>
-  <script>
-    (function () {
-      const btn = document.getElementById('mobileMenuBtn');
-      const sidebar = document.getElementById('appSidebar');
-      const backdrop = document.getElementById('sidebarBackdrop');
-      function setOpen(open) {
-        sidebar.classList.toggle('open', open);
-        backdrop.classList.toggle('open', open);
-        if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      }
-      if (btn) btn.addEventListener('click', () => setOpen(!sidebar.classList.contains('open')));
-      if (backdrop) backdrop.addEventListener('click', () => setOpen(false));
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setOpen(false); });
-    })();
-  </script>
+
+  <nav class="mobile-bottom-nav no-print" aria-label="Quick Mobile Navigation">
+    <a href="{{ route('student.dashboard') }}" class="mobile-bottom-link {{ request()->routeIs('student.dashboard') ? 'active' : '' }}" @if(request()->routeIs('student.dashboard')) aria-current="page" @endif>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+      <span>Home</span>
+    </a>
+    <a href="{{ route('student.ballot') }}" class="mobile-bottom-link {{ request()->routeIs('student.ballot*') ? 'active' : '' }}" @if(request()->routeIs('student.ballot*')) aria-current="page" @endif>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>Ballot</span>
+    </a>
+    <a href="{{ route('student.candidates') }}" class="mobile-bottom-link {{ request()->routeIs('student.candidates') ? 'active' : '' }}" @if(request()->routeIs('student.candidates')) aria-current="page" @endif>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      <span>Candidates</span>
+    </a>
+    <a href="{{ route('student.results') }}" class="mobile-bottom-link {{ request()->routeIs('student.results', 'student.tally') ? 'active' : '' }}" @if(request()->routeIs('student.results', 'student.tally')) aria-current="page" @endif>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11"/></svg>
+      <span>Results</span>
+    </a>
+  </nav>
+
+  <script src="{{ asset('js/student-portal.js') }}" defer></script>
+  @stack('scripts')
 </body>
 </html>
