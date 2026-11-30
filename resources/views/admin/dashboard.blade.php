@@ -4,113 +4,84 @@
 @section('page_title', $user->isAdmin() ? 'Administrator Dashboard' : 'Staff Operations Dashboard')
 
 @section('content')
+  @php
+    $attentionTotal = $user->isAdmin()
+      ? ($stats['pending_students'] + $stats['pending_requests'])
+      : $stats['pending_students'];
+  @endphp
+
   <div class="dash-header">
     <div>
       <h2>Welcome back, {{ $user->username }}</h2>
       <p class="dash-header-sub tabular">
         {{ now()->format('l, F j, Y · g:i A') }} ·
         @if ($activeElection)
-          <span style="color:var(--cpsc-forest); font-weight:600;">Polls Open: {{ $activeElection->name }}</span>
+          <span class="dash-live-text">Polls Open: {{ $activeElection->name }}</span>
         @else
-          <span>No election currently open</span>
+          <span>Standby — no polls currently open</span>
         @endif
       </p>
     </div>
     <div class="dash-actions">
-      <a href="{{ route('admin.elections.index') }}" class="btn btn-primary btn-sm">Manage Elections</a>
-      <a href="{{ route('admin.students.index') }}" class="btn btn-secondary btn-sm">Student Registry</a>
+      <a href="{{ route('admin.elections.index') }}" class="btn btn-primary btn-sm">
+        {{ $activeElection ? 'Manage Election' : ($user->isAdmin() ? 'Schedule Election' : 'Propose Election') }}
+      </a>
       <a href="{{ route('admin.tally.index') }}" class="btn btn-secondary btn-sm">Live Canvass</a>
     </div>
   </div>
 
-  <div class="stat-strip">
-    <a href="{{ route('admin.students.index') }}" class="stat-tile">
-      <div class="stat-tile-head">
-        <span class="stat-label">Registered Students</span>
-        <span class="stat-icon" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
-        </span>
-      </div>
-      <div class="stat-value">{{ number_format($stats['students']) }}</div>
-      <div class="stat-meta">Voter registry total</div>
+  <section class="metric-bar" aria-label="Election System Metrics">
+    <a href="{{ route('admin.students.index') }}" class="metric-cell">
+      <span class="metric-label">Voter Registry</span>
+      <span class="metric-value tabular">{{ number_format($stats['students']) }}</span>
+      <span class="metric-sub {{ $stats['pending_students'] > 0 ? 'metric-sub-warn' : '' }}">
+        {{ $stats['pending_students'] > 0 ? number_format($stats['pending_students']) . ' pending approval' : 'All signups reviewed' }}
+      </span>
     </a>
 
-    <a href="{{ route('admin.students.index', ['status' => 'pending']) }}" class="stat-tile {{ $stats['pending_students'] > 0 ? 'stat-tile-attention' : '' }}">
-      <div class="stat-tile-head">
-        <span class="stat-label">Pending Signups</span>
-        <span class="stat-icon {{ $stats['pending_students'] > 0 ? 'stat-icon-gold' : '' }}" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-        </span>
-      </div>
-      <div class="stat-value">{{ number_format($stats['pending_students']) }}</div>
-      <div class="stat-meta">{{ $stats['pending_students'] > 0 ? 'Needs activation review' : 'All signups reviewed' }}</div>
+    <a href="{{ route('admin.candidates.index') }}" class="metric-cell">
+      <span class="metric-label">Candidates</span>
+      <span class="metric-value tabular">{{ number_format($stats['candidates']) }}</span>
+      <span class="metric-sub tabular">{{ number_format($stats['parties']) }} parties · {{ number_format($stats['positions']) }} positions</span>
     </a>
 
-    <a href="{{ route('admin.elections.index') }}" class="stat-tile">
-      <div class="stat-tile-head">
-        <span class="stat-label">Active Elections</span>
-        <span class="stat-icon {{ $stats['active_elections'] > 0 ? '' : 'stat-icon-info' }}" aria-hidden="true">
-          @if ($stats['active_elections'] > 0)
-            <span class="live-dot"></span>
-          @else
-            <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-          @endif
-        </span>
-      </div>
-      <div class="stat-value">{{ number_format($stats['active_elections']) }}</div>
-      <div class="stat-meta">Currently open polls</div>
-    </a>
-
-    <a href="{{ route('admin.ballots.index') }}" class="stat-tile">
-      <div class="stat-tile-head">
-        <span class="stat-label">Sealed Ballots</span>
-        <span class="stat-icon" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-        </span>
-      </div>
-      <div class="stat-value">{{ number_format($stats['ballots']) }}</div>
-      <div class="stat-meta">Split-ledger anonymous</div>
-    </a>
-
-    <a href="{{ route('admin.candidates.index') }}" class="stat-tile">
-      <div class="stat-tile-head">
-        <span class="stat-label">Candidates</span>
-        <span class="stat-icon stat-icon-info" aria-hidden="true">
-          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-        </span>
-      </div>
-      <div class="stat-value">{{ number_format($stats['candidates']) }}</div>
-      <div class="stat-meta">Across all elections</div>
+    <a href="{{ route('admin.ballots.index') }}" class="metric-cell">
+      <span class="metric-label">Sealed Ballots</span>
+      <span class="metric-value tabular">{{ number_format($stats['ballots']) }}</span>
+      <span class="metric-sub">{{ $stats['active_elections'] > 0 ? $stats['active_elections'] . ' active poll(s)' : 'Split-ledger anonymous' }}</span>
     </a>
 
     @if ($user->isAdmin())
-      <a href="{{ route('admin.requests.index') }}" class="stat-tile {{ $stats['pending_requests'] > 0 ? 'stat-tile-attention' : '' }}">
-        <div class="stat-tile-head">
-          <span class="stat-label">Staff Queue</span>
-          <span class="stat-icon {{ $stats['pending_requests'] > 0 ? 'stat-icon-gold' : '' }}" aria-hidden="true">
-            <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l2 2 4-4"/></svg>
-          </span>
-        </div>
-        <div class="stat-value">{{ number_format($stats['pending_requests']) }}</div>
-        <div class="stat-meta">{{ $stats['pending_requests'] > 0 ? 'Pending approval' : 'Queue clear' }}</div>
+      <a href="{{ $stats['pending_requests'] > 0 ? route('admin.requests.index') : route('admin.students.index', ['status' => 'pending']) }}" class="metric-cell {{ $attentionTotal > 0 ? 'metric-cell-attention' : '' }}">
+        <span class="metric-label">Approval Queue</span>
+        <span class="metric-value tabular">{{ number_format($stats['pending_requests']) }}</span>
+        <span class="metric-sub {{ $stats['pending_requests'] > 0 ? 'metric-sub-warn' : '' }}">
+          {{ $stats['pending_requests'] > 0 ? 'Staff proposal(s) awaiting review' : 'Queue clear' }}
+        </span>
+      </a>
+    @else
+      <a href="{{ route('admin.elections.index') }}" class="metric-cell">
+        <span class="metric-label">Active Polls</span>
+        <span class="metric-value tabular">{{ number_format($stats['active_elections']) }}</span>
+        <span class="metric-sub">{{ $stats['active_elections'] > 0 ? 'Voting in progress' : 'Ready to propose schedule' }}</span>
       </a>
     @endif
-  </div>
+  </section>
 
-  @if ($user->isAdmin() && ($stats['pending_students'] > 0 || $stats['pending_requests'] > 0))
-    <div class="alert alert-warning" style="align-items:center; justify-content:space-between; flex-wrap:wrap;">
-      <div style="display:flex; align-items:center; gap:10px;">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+  @if ($user->isAdmin() && $attentionTotal > 0)
+    <div class="action-strip" role="status">
+      <div class="action-strip-lead">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <span>
-          Action needed:
+          Action required:
           @if ($stats['pending_students'] > 0) <strong>{{ $stats['pending_students'] }} pending student registration(s)</strong> @endif
           @if ($stats['pending_students'] > 0 && $stats['pending_requests'] > 0) and @endif
           @if ($stats['pending_requests'] > 0) <strong>{{ $stats['pending_requests'] }} staff approval request(s)</strong> @endif.
         </span>
       </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <div class="row-actions">
         @if ($stats['pending_students'] > 0)
-          <a href="{{ route('admin.students.index', ['status' => 'pending']) }}" class="btn btn-gold btn-sm">Review Students</a>
+          <a href="{{ route('admin.students.index', ['status' => 'pending']) }}" class="btn btn-secondary btn-sm">Review Students</a>
         @endif
         @if ($stats['pending_requests'] > 0)
           <a href="{{ route('admin.requests.index') }}" class="btn btn-primary btn-sm">Review Requests</a>
@@ -119,104 +90,236 @@
     </div>
   @endif
 
-  <div class="grid-2">
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h2>Ongoing Election Summary</h2>
-          @if ($activeElection)
-            <p class="panel-sub tabular">{{ $activeElection->name }} · closes {{ $activeElection->end_at->format('M j, g:i A') }}</p>
+  <div class="dash-grid">
+    <div class="dash-col-main">
+      @if ($activeElection && $liveTally)
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Live Election Monitor</h2>
+              <p class="panel-sub tabular">{{ $activeElection->name }} · closes {{ $activeElection->end_at->format('M j, g:i A') }}</p>
+            </div>
+            <div class="row-actions">
+              <span class="badge badge-active"><span class="status-dot status-dot-open" aria-hidden="true"></span>Polls Open</span>
+              <a href="{{ route('admin.tally.index', ['election_id' => $activeElection->election_id]) }}" class="btn btn-secondary btn-sm">Open Full Tally</a>
+            </div>
+          </div>
+
+          <div class="turnout-summary">
+            <div class="turnout-summary-top">
+              <span class="turnout-summary-label">Campus Voter Turnout</span>
+              <strong class="tabular">{{ number_format($liveTally['total_votes']) }} / {{ number_format($liveTally['eligible_students']) }} eligible ({{ $liveTally['voter_turnout'] }}%)</strong>
+            </div>
+            <div class="tally-bar"><span style="width: {{ min(100, $liveTally['voter_turnout']) }}%;"></span></div>
+          </div>
+
+          @forelse ($liveTally['vote_tally'] as $pos)
+            @php $leader = $pos['candidates'][0] ?? null; @endphp
+            <div class="list-row">
+              <div class="monitor-leader">
+                @if ($leader)
+                  <img src="{{ $leader['photo_url'] }}" alt="{{ $leader['candidate_name'] }}" class="avatar avatar-sm" width="38" height="38" data-fallback-src="{{ asset('uploads/default.png') }}">
+                @endif
+                <div class="monitor-leader-info">
+                  <div class="row-title-group">
+                    <strong>{{ $pos['position_name'] }}</strong>
+                    @if ($pos['is_draw'])
+                      <span class="badge badge-warning">Tied</span>
+                    @elseif ($leader && $leader['vote_count'] > 0)
+                      <span class="badge badge-active">Leading</span>
+                    @endif
+                  </div>
+                  <div class="row-sub">{{ $leader ? $leader['candidate_name'] : 'No approved candidates' }}</div>
+                </div>
+              </div>
+              <div class="winner-stats tabular">
+                <div class="winner-votes">{{ $leader ? number_format($leader['vote_count']) . ' votes' : '—' }}</div>
+                @if ($leader && $leader['vote_count'] > 0)
+                  <div class="winner-pct">{{ $leader['percentage'] }}%</div>
+                @endif
+              </div>
+            </div>
+          @empty
+            <p class="panel-empty">No approved candidates yet for this election.</p>
+          @endforelse
+        </section>
+      @else
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Election Launch Readiness</h2>
+              <p class="panel-sub">Verify registry, candidates, and schedule before opening polls to students.</p>
+            </div>
+            <span class="badge badge-muted">Standby</span>
+          </div>
+
+          <div class="readiness-list">
+            <div class="readiness-row">
+              <span class="readiness-status {{ $stats['students'] > 0 ? 'is-ready' : 'is-todo' }}" aria-hidden="true">
+                @if ($stats['students'] > 0)
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+                @else
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>
+                @endif
+              </span>
+              <div class="readiness-body">
+                <strong>Voter Registry</strong>
+                <span>{{ number_format($stats['students']) }} registered student(s) across {{ number_format($stats['institutes']) }} institute(s){{ $stats['pending_students'] > 0 ? ' · ' . $stats['pending_students'] . ' pending approval' : '' }}</span>
+              </div>
+              <a href="{{ route('admin.students.index') }}" class="btn btn-secondary btn-sm">Manage</a>
+            </div>
+
+            <div class="readiness-row">
+              <span class="readiness-status {{ ($stats['positions'] > 0 && $stats['parties'] > 0) ? 'is-ready' : 'is-todo' }}" aria-hidden="true">
+                @if ($stats['positions'] > 0 && $stats['parties'] > 0)
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+                @else
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>
+                @endif
+              </span>
+              <div class="readiness-body">
+                <strong>Positions &amp; Political Parties</strong>
+                <span>{{ number_format($stats['positions']) }} position(s) · {{ number_format($stats['parties']) }} registered party slate(s)</span>
+              </div>
+              <a href="{{ route('admin.parties.index') }}" class="btn btn-secondary btn-sm">Configure</a>
+            </div>
+
+            <div class="readiness-row">
+              <span class="readiness-status {{ $stats['candidates'] > 0 ? 'is-ready' : 'is-todo' }}" aria-hidden="true">
+                @if ($stats['candidates'] > 0)
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+                @else
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>
+                @endif
+              </span>
+              <div class="readiness-body">
+                <strong>Candidate Slates</strong>
+                <span>{{ $stats['candidates'] > 0 ? number_format($stats['candidates']) . ' candidate(s) registered' : 'No candidates registered yet' }}</span>
+              </div>
+              <a href="{{ route('admin.candidates.index') }}" class="btn btn-secondary btn-sm">{{ $stats['candidates'] > 0 ? 'Review' : 'Add Candidates' }}</a>
+            </div>
+
+            <div class="readiness-row">
+              <span class="readiness-status is-todo" aria-hidden="true">
+                <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              </span>
+              <div class="readiness-body">
+                <strong>Election Schedule</strong>
+                <span>No polling window is currently open. Schedule dates and open polls when ready.</span>
+              </div>
+              <a href="{{ route('admin.elections.index') }}" class="btn btn-primary btn-sm">{{ $user->isAdmin() ? 'Schedule Election' : 'Propose Election' }}</a>
+            </div>
+          </div>
+        </section>
+      @endif
+
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Voter Distribution by Institute</h2>
+            <p class="panel-sub">Registered voter breakdown across campus institutes</p>
+          </div>
+          <a href="{{ route('admin.students.index') }}" class="btn btn-secondary btn-sm">Open Registry</a>
+        </div>
+
+        @if ($instituteBreakdown->isNotEmpty())
+          @php $totalReg = max(1, (int)$stats['students']); @endphp
+          <div class="inst-dist-list">
+            @foreach ($instituteBreakdown as $row)
+              @php
+                $rowTotal = (int)$row->total;
+                $rowActive = (int)$row->active_count;
+                $rowPending = (int)$row->pending_count;
+                $pct = round(($rowTotal / $totalReg) * 100, 1);
+              @endphp
+              <div class="inst-dist-row">
+                <div class="inst-dist-top">
+                  <strong class="inst-dist-name">{{ $row->institute_name }}</strong>
+                  <div class="inst-dist-meta tabular">
+                    <strong>{{ number_format($rowTotal) }}</strong>
+                    <span class="text-muted">({{ $pct }}% · {{ number_format($rowActive) }} active{{ $rowPending > 0 ? ', ' . $rowPending . ' pending' : '' }})</span>
+                  </div>
+                </div>
+                <div class="tally-bar tally-bar-leader"><span style="width: {{ min(100, $pct) }}%;"></span></div>
+              </div>
+            @endforeach
+          </div>
+        @else
+          <p class="panel-empty">No students registered yet. Import a Registrar CSV or add students from the Student Registry.</p>
+        @endif
+      </section>
+    </div>
+
+    <aside class="dash-col-rail" aria-label="Governance and Activity">
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>{{ $user->isAdmin() ? 'Recent Approval Activity' : 'Proposal Updates' }}</h2>
+            <p class="panel-sub">{{ $user->isAdmin() ? 'Latest reviewed staff proposals' : 'Status of your submitted changes' }}</p>
+          </div>
+          @if ($user->isAdmin())
+            <div class="row-actions">
+              <a href="{{ route('admin.audit.index') }}" class="btn btn-secondary btn-sm">Audit Log</a>
+              <a href="{{ route('admin.requests.index', ['status' => 'processed']) }}" class="btn btn-secondary btn-sm">History</a>
+            </div>
           @endif
         </div>
-        @if ($activeElection)
-          <a href="{{ route('admin.tally.index', ['election_id' => $activeElection->election_id]) }}" class="btn btn-secondary btn-sm">Open Full Tally</a>
-        @endif
-      </div>
 
-      @if ($activeElection && $liveTally)
-        <div style="padding:14px 16px; background:var(--cpsc-surface-subtle); border:1px solid var(--cpsc-divider); border-radius:10px; margin-bottom:14px;">
-          <div style="display:flex; justify-content:space-between; align-items:baseline; gap:10px; font-size:0.86rem;">
-            <span class="text-muted" style="font-weight:600;">Live Campus Voter Turnout</span>
-            <strong class="tabular">{{ $liveTally['total_votes'] }} / {{ $liveTally['eligible_students'] }} eligible ({{ $liveTally['voter_turnout'] }}%)</strong>
-          </div>
-          <div class="tally-bar"><span style="width: {{ min(100, $liveTally['voter_turnout']) }}%;"></span></div>
-        </div>
-
-        @forelse ($liveTally['vote_tally'] as $pos)
-          @php $leader = $pos['candidates'][0] ?? null; @endphp
-          <div class="list-row">
-            <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-              @if ($leader)
-                <img src="{{ $leader['photo_url'] }}" alt="{{ $leader['candidate_name'] }}" class="avatar avatar-sm" width="38" height="38" onerror="this.src='{{ asset('uploads/default.png') }}'">
-              @endif
-              <div style="min-width:0;">
-                <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-                  <strong>{{ $pos['position_name'] }}</strong>
-                  @if ($pos['is_draw'])
-                    <span class="badge badge-warning">Tied</span>
-                  @elseif ($leader && $leader['vote_count'] > 0)
-                    <span class="badge badge-active">Leading</span>
-                  @endif
-                </div>
-                <div class="text-muted" style="font-size:0.83rem;">{{ $leader ? $leader['candidate_name'] : 'No approved candidates' }}</div>
-              </div>
-            </div>
-            <div class="tabular" style="text-align:right; flex-shrink:0;">
-              <strong>{{ $leader ? $leader['vote_count'] . ' votes' : '—' }}</strong>
-              @if ($leader && $leader['vote_count'] > 0)
-                <div class="text-muted" style="font-size:0.78rem;">{{ $leader['percentage'] }}%</div>
-              @endif
-            </div>
-          </div>
-        @empty
-          <p class="text-muted" style="margin:0;">No approved candidates yet for this election.</p>
-        @endforelse
-      @else
-        <p class="text-muted" style="margin:0 0 14px;">No election is currently open. Create or start an election when polls are ready.</p>
-        <a href="{{ route('admin.elections.index') }}" class="btn btn-primary btn-sm">Schedule an Election</a>
-      @endif
-    </section>
-
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h2>{{ $user->isAdmin() ? 'Recent Approval Activity' : 'Your Notifications' }}</h2>
-          <p class="panel-sub">{{ $user->isAdmin() ? 'Latest staff proposals reviewed by administrators' : 'Updates on your submitted proposals' }}</p>
-        </div>
         @if ($user->isAdmin())
-          <div style="display:flex; gap:6px;">
-            <a href="{{ route('admin.audit.index') }}" class="btn btn-secondary btn-sm">Audit Log</a>
-            <a href="{{ route('admin.requests.index', ['status' => 'processed']) }}" class="btn btn-secondary btn-sm">History</a>
-          </div>
-        @endif
-      </div>
-      @if ($user->isAdmin())
-        @forelse ($approvalHistory as $req)
-          <div class="list-row">
-            <div>
-              <strong>{{ ucfirst($req->action_type) }} {{ $req->target_table }}</strong>
-              <div class="text-muted" style="font-size:0.82rem;">
-                By {{ $req->requester?->username ?? 'Staff #' . $req->requested_by }} · Reviewed by {{ $req->approver?->username ?? 'Admin' }}
-                @if ($req->approved_at) · {{ $req->approved_at->diffForHumans() }} @endif
+          @forelse ($approvalHistory as $req)
+            <div class="activity-row">
+              <div class="activity-body">
+                <strong class="activity-title">{{ ucfirst($req->action_type) }} {{ $req->target_table }}</strong>
+                <div class="activity-meta">
+                  By {{ $req->requester?->username ?? 'Staff #' . $req->requested_by }} · {{ $req->approver?->username ?? 'Admin' }}
+                  @if ($req->approved_at) · {{ $req->approved_at->diffForHumans() }} @endif
+                </div>
+              </div>
+              <span class="badge badge-{{ $req->status === 'approved' ? 'success' : 'danger' }}">{{ ucfirst($req->status) }}</span>
+            </div>
+          @empty
+            <p class="panel-empty">No processed staff requests yet.</p>
+          @endforelse
+        @else
+          @forelse ($staffNotifications as $note)
+            <div class="activity-row">
+              <div class="activity-body">
+                <strong class="activity-title">{{ $note->title }}</strong>
+                <div class="activity-meta">{{ $note->message }}</div>
               </div>
             </div>
-            <span class="badge badge-{{ $req->status === 'approved' ? 'success' : 'danger' }}">{{ ucfirst($req->status) }}</span>
+          @empty
+            <p class="panel-empty">No proposal updates yet. Changes you submit for students, candidates, parties, or elections appear here once reviewed by an administrator.</p>
+          @endforelse
+
+          <div class="rail-privacy-note">
+            <div class="rail-privacy-title">Staff Governance Workflow</div>
+            <p>All staff create, edit, and delete actions queue automatically for administrator approval and are recorded in the immutable audit log.</p>
           </div>
-        @empty
-          <p class="text-muted" style="margin:0;">No processed staff requests yet.</p>
-        @endforelse
-      @else
-        @forelse ($staffNotifications as $note)
-          <div class="list-row">
+        @endif
+      </section>
+
+      @if ($recentElections->isNotEmpty())
+        <section class="panel">
+          <div class="panel-header">
             <div>
-              <strong>{{ $note->title }}</strong>
-              <div class="text-muted" style="font-size:0.84rem;">{{ $note->message }}</div>
+              <h2>Recent Elections</h2>
+              <p class="panel-sub">Latest scheduled and completed terms</p>
             </div>
+            <a href="{{ route('admin.elections.index') }}" class="btn btn-secondary btn-sm">All Elections</a>
           </div>
-        @empty
-          <p class="text-muted" style="margin:0;">No notifications yet.</p>
-        @endforelse
+          @foreach ($recentElections as $el)
+            @php $elStatus = $el->computedStatus(); @endphp
+            <div class="activity-row">
+              <div class="activity-body">
+                <strong class="activity-title">{{ $el->name }}</strong>
+                <div class="activity-meta tabular">{{ $el->school_year }} · {{ $el->semester }} Sem · {{ number_format($el->ballots_count) }} ballot(s)</div>
+              </div>
+              <span class="badge badge-{{ $elStatus }}">{{ ucfirst($elStatus) }}</span>
+            </div>
+          @endforeach
+        </section>
       @endif
-    </section>
+    </aside>
   </div>
 @endsection

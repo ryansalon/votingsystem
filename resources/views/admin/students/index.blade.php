@@ -17,20 +17,48 @@
   @endif
 
   @if ($authUser->isAdmin())
-    <details class="panel" {{ $errors->has('csv_file') ? 'open' : '' }}>
-      <summary>Bulk Import Students via Registrar CSV <span class="btn btn-secondary btn-sm">Import CSV</span></summary>
+    <details class="panel" {{ ($errors->has('csv_file') || $errors->has('default_school_year') || $errors->has('default_semester') || $errors->has('default_password')) ? 'open' : '' }}>
+      <summary>Import Verified Registrar Enrollment List (Excel / CSV) <span class="btn btn-primary btn-sm">Import Excel / CSV</span></summary>
       <form method="POST" action="{{ route('admin.students.import') }}" enctype="multipart/form-data" style="margin-top:16px;">
         @csrf
-        <p class="text-muted" style="margin:0 0 12px; font-size:0.88rem;">
-          Upload a UTF-8 CSV file containing columns: <code>student_id, first_name, middle_name, last_name, institute_name, program_name, year_level, school_year, semester, password</code>. Duplicate Student IDs are skipped safely and imported accounts start active.
+        <p class="text-muted" style="margin:0 0 14px; font-size:0.88rem;">
+          Upload the official Registrar enrollment spreadsheet (<strong>.xlsx</strong> or <strong>.csv</strong>). Imported students are verified as enrolled for the semester and automatically activated as eligible voters. Accepted columns: <code>Student ID</code>, <code>First Name</code>, <code>Middle Name</code> (optional), <code>Last Name</code>, <code>Institute</code>, <code>Program</code>, <code>Year Level</code>, plus optional <code>School Year</code>, <code>Semester</code>, and <code>Password</code> (or set defaults below).
         </p>
+
+        <div class="grid-3" style="margin-bottom:12px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="default_school_year" class="form-label">Default School Year <span class="form-label-optional">(if omitted in file)</span></label>
+            <input id="default_school_year" name="default_school_year" type="text" class="form-control tabular" value="{{ old('default_school_year', $defaultSchoolYear) }}" placeholder="2026-2027" pattern="\d{4}-\d{4}">
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="default_semester" class="form-label">Default Semester <span class="form-label-optional">(if omitted in file)</span></label>
+            <select id="default_semester" name="default_semester" class="form-control">
+              <option value="">Use spreadsheet column</option>
+              <option value="1st" {{ old('default_semester') === '1st' ? 'selected' : '' }}>1st Semester</option>
+              <option value="2nd" {{ old('default_semester') === '2nd' ? 'selected' : '' }}>2nd Semester</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="default_password" class="form-label">Default Initial Password <span class="form-label-optional">(if omitted in file)</span></label>
+            <input id="default_password" name="default_password" type="text" class="form-control" value="{{ old('default_password') }}" placeholder="e.g., Cpsc2026! (min 8 chars)" minlength="8">
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:14px;">
+          <label style="display:inline-flex; align-items:center; gap:8px; font-size:0.86rem; cursor:pointer;">
+            <input type="checkbox" name="update_existing" value="1" {{ old('update_existing', '1') ? 'checked' : '' }}>
+            <span><strong>Verify &amp; update existing students for this semester</strong> — updates term/year/institute and activates pending accounts found in the Registrar sheet without changing their passwords.</span>
+          </label>
+        </div>
+
         <div style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
-          <div class="form-group" style="flex:1; min-width:240px; margin-bottom:0;">
-            <label for="csv_file" class="form-label">Registrar CSV File (max 5 MB)</label>
-            <input id="csv_file" name="csv_file" type="file" accept=".csv,text/csv" class="form-control" required>
+          <div class="form-group" style="flex:1; min-width:260px; margin-bottom:0;">
+            <label for="csv_file" class="form-label">Registrar Excel (.xlsx) or CSV File (max 10 MB)</label>
+            <input id="csv_file" name="csv_file" type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" class="form-control" required>
           </div>
           <button type="submit" class="btn btn-primary">Upload &amp; Import</button>
-          <a href="{{ route('admin.students.import-template') }}" class="btn btn-secondary">Download CSV Template</a>
+          <a href="{{ route('admin.students.import-excel-template') }}" class="btn btn-secondary">Download Excel (.xlsx)</a>
+          <a href="{{ route('admin.students.import-template') }}" class="btn btn-secondary">CSV Template</a>
         </div>
       </form>
     </details>

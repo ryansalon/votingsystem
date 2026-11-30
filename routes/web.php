@@ -84,6 +84,9 @@ Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(fu
     Route::get('/students/import-template', [AdminStudentController::class, 'importTemplate'])
         ->middleware('role:admin')
         ->name('students.import-template');
+    Route::get('/students/import-excel-template', [AdminStudentController::class, 'importExcelTemplate'])
+        ->middleware('role:admin')
+        ->name('students.import-excel-template');
     Route::get('/students/{student}/edit', [AdminStudentController::class, 'edit'])->name('students.edit');
     Route::put('/students/{student}', [AdminStudentController::class, 'update'])->name('students.update');
     Route::post('/students/{student}/approve', [AdminStudentController::class, 'approve'])

@@ -356,4 +356,99 @@ class ScaleAndOperationsTest extends TestCase
         $auditCsv = $this->actingAs($admin, 'web')->get(route('admin.audit.export'))->assertOk()->streamedContent();
         $this->assertStringContainsString('student.bulk_approved', $auditCsv);
     }
+
+    public function test_registrar_excel_import_activates_enrolled_students_re_verifies_existing_and_serves_template(): void
+    {
+        $admin = User::query()->create([
+            'username' => 'reg_admin',
+            'email' => 'reg_admin@cpsc.edu.ph',
+            'password_hash' => Hash::make('AdminPass123!'),
+            'role' => 'admin',
+        ]);
+
+        \App\Models\Institute::query()->create([
+            'institute_name' => 'Institute of Engineering and Computer Studies',
+            'program_name' => 'BS Information Technology',
+        ]);
+
+        // Pre-existing pending student from an older term (password must be preserved when re-verified)
+        $existingPwHash = Hash::make('ExistingSecret1!');
+        Student::query()->create([
+            'student_id' => '25-0501',
+            'first_name' => 'Carlo',
+            'middle_name' => 'A',
+            'last_name' => 'Mendoza',
+            'institute_name' => 'Institute of Engineering and Computer Studies',
+            'program_name' => 'BS Information Technology',
+            'year_level' => 2,
+            'school_year' => '2025-2026',
+            'semester' => '1st',
+            'password_hash' => $existingPwHash,
+            'status' => 'pending',
+        ]);
+
+        // 1. Download real Excel (.xlsx) template
+        $tplRes = $this->actingAs($admin, 'web')->get(route('admin.students.import-excel-template'));
+        $tplRes->assertOk();
+        $this->assertStringContainsString(
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            (string) $tplRes->headers->get('Content-Type')
+        );
+        $this->assertSame('PK', substr($tplRes->getContent(), 0, 2));
+
+        // 2. Upload a real Registrar Excel (.xlsx) workbook using friendly headers & omitting school_year/semester/password
+        $spreadsheet = app(\App\Services\RegistrarSpreadsheetService::class);
+        $xlsxBinary = $spreadsheet->buildXlsxTemplate(
+            ['Student ID', 'First Name', 'Middle Name', 'Last Name', 'Institute', 'Program', 'Year'],
+            [
+                ['26-0601', 'Liza', 'R', 'Navarro', 'institute of engineering and computer studies', 'BS Information Technology', '3rd Year'],
+                ['25-0501', 'Carlo', 'A', 'Mendoza', 'Institute of Engineering and Computer Studies', 'BS Information Technology', '3'],
+            ]
+        );
+        $xlsxUpload = UploadedFile::fake()->createWithContent('registrar_enrolled.xlsx', $xlsxBinary);
+
+        $this->actingAs($admin, 'web')
+            ->post(route('admin.students.import'), [
+                'csv_file' => $xlsxUpload,
+                'default_school_year' => '2026-2027',
+                'default_semester' => '1st',
+                'default_password' => 'CpscTemp2026!',
+                'update_existing' => '1',
+            ])
+            ->assertRedirect(route('admin.students.index'))
+            ->assertSessionHas('status')
+            ->assertSessionHasNoErrors();
+
+        // New student imported active with canonical institute name, parsed year_level=3, and default password
+        $newStudent = Student::query()->find('26-0601');
+        $this->assertNotNull($newStudent);
+        $this->assertSame('active', $newStudent->status);
+        $this->assertSame('Institute of Engineering and Computer Studies', $newStudent->institute_name);
+        $this->assertSame(3, (int) $newStudent->year_level);
+        $this->assertSame('2026-2027', $newStudent->school_year);
+        $this->assertSame('1st', $newStudent->semester);
+        $this->assertTrue(Hash::check('CpscTemp2026!', $newStudent->password_hash));
+
+        // Existing pending student re-verified & activated for new term WITHOUT overwriting existing password
+        $updatedStudent = Student::query()->find('25-0501');
+        $this->assertSame('active', $updatedStudent->status);
+        $this->assertSame(3, (int) $updatedStudent->year_level);
+        $this->assertSame('2026-2027', $updatedStudent->school_year);
+        $this->assertSame($existingPwHash, $updatedStudent->password_hash);
+
+        $this->assertDatabaseHas('audit_logs', ['action' => 'student.excel_imported']);
+
+        // 3. Invalid/corrupt .xlsx fails cleanly with validation error (no 500)
+        $badUpload = UploadedFile::fake()->createWithContent('corrupt.xlsx', 'not-a-valid-zip');
+        $this->actingAs($admin, 'web')
+            ->from(route('admin.students.index'))
+            ->post(route('admin.students.import'), [
+                'csv_file' => $badUpload,
+                'default_school_year' => '2026-2027',
+                'default_semester' => '1st',
+                'default_password' => 'CpscTemp2026!',
+            ])
+            ->assertRedirect(route('admin.students.index'))
+            ->assertSessionHasErrors('csv_file');
+    }
 }

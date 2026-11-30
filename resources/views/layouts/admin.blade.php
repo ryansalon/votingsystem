@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=csg-navy">
+  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=csg-navy-6">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -24,7 +24,7 @@
     <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
     <aside class="app-sidebar" id="appSidebar" aria-label="Admin Navigation">
       <div class="brand-bar">
-        <img src="{{ asset('cpsc-csg.png') }}" alt="CPSC CSG Logo" width="42" height="42">
+        <img src="{{ asset('images/seal-csg.png') }}" alt="CPSC CSG Logo" width="42" height="42">
         <div>
           <p class="brand-title">CPSC CSG</p>
           <p class="brand-sub">{{ $authUser?->isAdmin() ? 'Administrator Panel' : 'Staff Operations' }}</p>
@@ -156,9 +156,15 @@
           </button>
           <h1 class="topbar-title">@yield('page_title', 'Dashboard')</h1>
         </div>
-        <div class="topbar-meta">
-          <span class="topbar-chip">{{ $authUser?->isAdmin() ? 'Administrator' : 'Staff' }}</span>
-          <span>CPSC Central Student Government</span>
+        <div class="topbar-right">
+          <div class="topbar-meta">
+            <span class="topbar-chip">{{ $authUser?->isAdmin() ? 'Administrator' : 'Staff' }}</span>
+            <span>CPSC Central Student Government</span>
+          </div>
+          <form method="POST" action="{{ route('staff.logout') }}" class="mobile-signout-form no-print">
+            @csrf
+            <button type="submit" class="btn btn-secondary btn-sm">Sign Out</button>
+          </form>
         </div>
       </header>
 
@@ -184,20 +190,7 @@
       </main>
     </div>
   </div>
-  <script>
-    (function () {
-      const btn = document.getElementById('mobileMenuBtn');
-      const sidebar = document.getElementById('appSidebar');
-      const backdrop = document.getElementById('sidebarBackdrop');
-      function setOpen(open) {
-        sidebar.classList.toggle('open', open);
-        backdrop.classList.toggle('open', open);
-        if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      }
-      if (btn) btn.addEventListener('click', () => setOpen(!sidebar.classList.contains('open')));
-      if (backdrop) backdrop.addEventListener('click', () => setOpen(false));
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setOpen(false); });
-    })();
-  </script>
+  <script src="{{ asset('js/student-portal.js') }}" defer></script>
+  @stack('scripts')
 </body>
 </html>

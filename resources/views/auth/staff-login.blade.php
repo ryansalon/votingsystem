@@ -13,7 +13,8 @@
 
   <div class="auth-split">
     <div class="auth-body">
-      <h1>Officials Sign In</h1>
+      <div class="auth-body-inner">
+        <h1>Officials Sign In</h1>
       <p class="auth-sub">Select your assigned role and enter your official credentials.</p>
 
       @if (session('status'))
@@ -120,9 +121,11 @@
           Student voter? <a href="{{ route('student.login') }}">Sign in to the voter portal</a>
         </p>
       </div>
+      </div>
     </div>
 
     <aside class="auth-aside" aria-label="Election officials console information">
+      <div class="auth-aside-inner">
       <div>
         <div class="auth-accent-rule" aria-hidden="true"></div>
         <h2>Election Officials Console</h2>
@@ -148,6 +151,7 @@
         <div class="auth-aside-note">
           All official actions are recorded in the immutable security audit log.
         </div>
+      </div>
       </div>
     </aside>
   </div>

@@ -14,7 +14,8 @@
 
   <div class="auth-split">
     <div class="auth-body">
-      <h1>Student Sign In</h1>
+      <div class="auth-body-inner">
+        <h1>Student Sign In</h1>
       <p class="auth-sub">Enter your CPSC Student ID and password to continue.</p>
 
       @if (session('status'))
@@ -109,9 +110,11 @@
           Election official? <a href="{{ route('staff.login') }}">Sign in to the officials console</a>
         </p>
       </div>
+      </div>
     </div>
 
     <aside class="auth-aside" aria-label="Voter portal information">
+      <div class="auth-aside-inner">
       <div>
         <div class="auth-accent-rule" aria-hidden="true"></div>
         <h2>Student Voter Portal</h2>
@@ -155,6 +158,7 @@
         <div class="auth-aside-note">
           Already voted? <a href="{{ route('receipt.verify') }}" class="auth-aside-link">Verify your receipt code</a>
         </div>
+      </div>
       </div>
     </aside>
   </div>
