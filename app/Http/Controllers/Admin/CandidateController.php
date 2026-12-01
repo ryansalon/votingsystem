@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Ballot;
 use App\Models\Candidate;
 use App\Models\Election;
 use App\Models\Party;
 use App\Models\Position;
 use App\Models\Student;
+use App\Models\Vote;
 use App\Services\ApprovalService;
 use App\Services\AuditService;
 use App\Services\BallotService;
@@ -86,6 +88,21 @@ class CandidateController extends Controller
     public function update(Request $request, Candidate $candidate, ApprovalService $approvalService, AuditService $audit): RedirectResponse
     {
         $validated = $this->validateCandidate($request);
+
+        $hasVotesOrBallots = Vote::query()->where('candidate_id', $candidate->candidate_id)->exists()
+            || Ballot::query()->where('election_id', $candidate->election_id)->exists();
+        if ($hasVotesOrBallots) {
+            $structuralChanged = $validated['student_id'] !== $candidate->student_id
+                || (int) $validated['position_id'] !== (int) $candidate->position_id
+                || (int) $validated['election_id'] !== (int) $candidate->election_id
+                || ((bool) $candidate->approved && !$request->boolean('approved'));
+            if ($structuralChanged) {
+                return back()->withInput()->withErrors([
+                    'candidate' => 'Cannot change candidate student, position, election, or revoke approval once ballots have been cast.',
+                ]);
+            }
+        }
+
         if ($err = $this->checkBusinessRules($validated, $candidate->candidate_id)) {
             return back()->withInput()->withErrors(['student_id' => $err]);
         }
@@ -128,6 +145,15 @@ class CandidateController extends Controller
 
     public function toggleApproval(Request $request, Candidate $candidate, ApprovalService $approvalService, AuditService $audit): RedirectResponse
     {
+        if (
+            Vote::query()->where('candidate_id', $candidate->candidate_id)->exists()
+            || Ballot::query()->where('election_id', $candidate->election_id)->exists()
+        ) {
+            return back()->withErrors([
+                'candidate' => 'Cannot change candidate approval once ballots have been cast in this election.',
+            ]);
+        }
+
         $user = Auth::guard('web')->user();
         if ($user->isStaff()) {
             $approvalService->submitRequest('update', 'candidate', $candidate->candidate_id, ['toggle_approval' => true], $user->user_id);
@@ -145,6 +171,15 @@ class CandidateController extends Controller
 
     public function destroy(Request $request, Candidate $candidate, ApprovalService $approvalService, AuditService $audit): RedirectResponse
     {
+        if (
+            Vote::query()->where('candidate_id', $candidate->candidate_id)->exists()
+            || Ballot::query()->where('election_id', $candidate->election_id)->exists()
+        ) {
+            return back()->withErrors([
+                'candidate' => 'Cannot delete a candidate once ballots have been cast in this election.',
+            ]);
+        }
+
         $user = Auth::guard('web')->user();
         if ($user->isStaff()) {
             $approvalService->submitRequest('delete', 'candidate', $candidate->candidate_id, [], $user->user_id);
@@ -190,7 +225,7 @@ class CandidateController extends Controller
             return 'This student is already a candidate in the selected election.';
         }
 
-        $student = Student::query()->where('student_id', $validated['student_id'])->first(['school_year', 'semester', 'status']);
+        $student = Student::query()->where('student_id', $validated['student_id'])->first(['school_year', 'semester', 'status', 'institute_name']);
         $election = Election::query()->where('election_id', $validated['election_id'])->first(['school_year', 'semester']);
         if (!$student || !$election || $student->school_year !== $election->school_year || $student->semester !== $election->semester) {
             return 'Term mismatch: student school year and semester must match the selected election.';
@@ -200,14 +235,27 @@ class CandidateController extends Controller
         }
 
         if (!empty($validated['party_id'])) {
+            $position = Position::query()->find($validated['position_id']);
+            $isInstitutePos = $position && in_array(
+                strtolower(trim((string) $position->position_name)),
+                BallotService::INSTITUTE_POSITIONS,
+                true
+            );
+
             $dupParty = Candidate::query()
-                ->where('party_id', $validated['party_id'])
-                ->where('position_id', $validated['position_id'])
-                ->where('election_id', $validated['election_id'])
-                ->when($excludeCandidateId, fn ($q) => $q->where('candidate_id', '!=', $excludeCandidateId))
+                ->where('candidate.party_id', $validated['party_id'])
+                ->where('candidate.position_id', $validated['position_id'])
+                ->where('candidate.election_id', $validated['election_id'])
+                ->when($excludeCandidateId, fn ($q) => $q->where('candidate.candidate_id', '!=', $excludeCandidateId))
+                ->when($isInstitutePos, function ($q) use ($student) {
+                    $q->join('student', 'candidate.student_id', '=', 'student.student_id')
+                        ->where('student.institute_name', $student->institute_name);
+                })
                 ->exists();
             if ($dupParty) {
-                return 'This party already has a candidate for that position in the selected election.';
+                return $isInstitutePos
+                    ? "This party already has a candidate for {$position->position_name} in {$student->institute_name} for the selected election."
+                    : 'This party already has a candidate for that position in the selected election.';
             }
         }
 
