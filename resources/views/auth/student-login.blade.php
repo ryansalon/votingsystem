@@ -116,7 +116,6 @@
     <aside class="auth-aside" aria-label="Voter portal information">
       <div class="auth-aside-inner">
       <div>
-        <div class="auth-accent-rule" aria-hidden="true"></div>
         <h2>Student Voter Portal</h2>
         <p>Sign in with your verified CPSC Student ID to view your eligible campus and institute races and cast your secret ballot.</p>
 

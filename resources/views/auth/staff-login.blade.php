@@ -127,7 +127,6 @@
     <aside class="auth-aside" aria-label="Election officials console information">
       <div class="auth-aside-inner">
       <div>
-        <div class="auth-accent-rule" aria-hidden="true"></div>
         <h2>Election Officials Console</h2>
         <p>Authorized management portal for CPSC CSG Commission on Elections administrators and staff operators.</p>
 

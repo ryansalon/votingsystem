@@ -9,8 +9,8 @@
   <link rel="apple-touch-icon" sizes="180x180" href="{{ asset('apple-touch-icon.png') }}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=csg-navy-6">
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ asset('css/cpsc.css') }}?v=civic-saas-1">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -24,7 +24,7 @@
     <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
     <aside class="app-sidebar" id="appSidebar" aria-label="Admin Navigation">
       <div class="brand-bar">
-        <img src="{{ asset('images/seal-csg.png') }}" alt="CPSC CSG Logo" width="42" height="42">
+        <img src="{{ asset('images/seal-csg.png') }}" alt="CPSC CSG Logo" width="36" height="36">
         <div>
           <p class="brand-title">CPSC CSG</p>
           <p class="brand-sub">{{ $authUser?->isAdmin() ? 'Administrator Panel' : 'Staff Operations' }}</p>
@@ -139,7 +139,7 @@
         </div>
         <form method="POST" action="{{ route('staff.logout') }}">
           @csrf
-          <button type="submit" class="btn btn-ghost-light btn-sm btn-block">
+          <button type="submit" class="btn btn-secondary btn-sm btn-block">
             <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
             <span>Sign Out</span>
           </button>
