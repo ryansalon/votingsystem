@@ -52,7 +52,12 @@ class BallotRecordController extends Controller
 
             Ballot::query()
                 ->join('election', 'ballot.election_id', '=', 'election.election_id')
-                ->when($search !== '', fn ($q) => $q->where('election.name', 'like', "%{$search}%"))
+                ->when($search !== '', function ($q) use ($search) {
+                    $q->where(function ($sub) use ($search) {
+                        $sub->where('election.name', 'like', "%{$search}%")
+                            ->orWhere('ballot.receipt_code', 'like', "%{$search}%");
+                    });
+                })
                 ->orderByDesc('ballot.submitted_at')
                 ->orderByDesc('ballot.ballot_id')
                 ->select([

@@ -86,6 +86,28 @@ class ElectionController extends Controller
         ]);
         $validated['show_live_tally'] = $request->boolean('show_live_tally');
 
+        $hasBallots = Ballot::query()->where('election_id', $election->election_id)->exists();
+        $statusNow = $election->computedStatus();
+        if ($hasBallots || in_array($statusNow, ['active', 'completed'], true)) {
+            if (
+                $validated['school_year'] !== $election->school_year
+                || $validated['semester'] !== $election->semester
+            ) {
+                return back()->withInput()->withErrors([
+                    'school_year' => 'Cannot change school year or semester once an election is active, completed, or has cast ballots.',
+                ]);
+            }
+            if ($statusNow === 'completed') {
+                $newStart = \Illuminate\Support\Carbon::parse($validated['start_at']);
+                $newEnd = \Illuminate\Support\Carbon::parse($validated['end_at']);
+                if (!$newStart->equalTo($election->start_at) || !$newEnd->equalTo($election->end_at)) {
+                    return back()->withInput()->withErrors([
+                        'start_at' => 'Cannot modify the polling schedule of a completed election.',
+                    ]);
+                }
+            }
+        }
+
         if ($approvalService->hasOverlappingElection($validated['start_at'], $validated['end_at'], $election->election_id)) {
             return back()->withInput()->withErrors(['start_at' => 'Another election already overlaps with the selected dates.']);
         }

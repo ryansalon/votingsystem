@@ -67,6 +67,12 @@
         </label>
       </div>
 
+      @if (!empty($tally['tallies_sealed']))
+        <div class="alert alert-info" style="margin:0;">
+          <strong>Live candidate counts are sealed for staff while polls are open.</strong>
+          Turnout statistics update live; full candidate breakdowns will unlock once polls close or an administrator enables live tally visibility.
+        </div>
+      @else
       @forelse ($tally['vote_tally'] as $pos)
         <div style="margin-bottom:24px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
@@ -105,6 +111,7 @@
       @empty
         <p class="text-muted" style="margin:0;">No approved candidates in this election.</p>
       @endforelse
+      @endif
 
       @if ($electionStatus === 'completed' && !empty($tally['winners']))
         <div style="margin-top:28px; padding-top:18px; border-top:2px solid var(--cpsc-border);">

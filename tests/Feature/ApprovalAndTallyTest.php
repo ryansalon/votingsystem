@@ -12,6 +12,7 @@ use App\Models\Position;
 use App\Models\Student;
 use App\Models\User;
 use App\Models\Vote;
+use App\Models\VoterParticipation;
 use App\Services\ApprovalService;
 use App\Services\TallyService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -242,5 +243,333 @@ class ApprovalAndTallyTest extends TestCase
         $this->actingAs($s1, 'student')->get(route('student.candidates'))->assertOk();
         $this->actingAs($s1, 'student')->get(route('student.tally'))->assertOk();
         $this->actingAs($s1, 'student')->get(route('student.results'))->assertOk();
+    }
+
+    public function test_multi_institute_tally_splits_winners_per_institute_and_party_slates_scope_by_institute(): void
+    {
+        $admin = User::query()->create([
+            'username' => 'admin',
+            'email' => 'admin@cpsc.edu.ph',
+            'password_hash' => Hash::make('AdminPass123!'),
+            'role' => 'admin',
+        ]);
+        $staff = User::query()->create([
+            'username' => 'staff',
+            'email' => 'staff@cpsc.edu.ph',
+            'password_hash' => Hash::make('StaffPass123!'),
+            'role' => 'staff',
+        ]);
+
+        $election = Election::query()->create([
+            'name' => 'CSG General Election 2026',
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'start_at' => now()->subHour(),
+            'end_at' => now()->addHours(2),
+            'user_id' => $admin->user_id,
+        ]);
+
+        $posGov = Position::query()->create(['position_name' => 'Governor', 'description' => 'Institute Chief']);
+        $party = Party::query()->create([
+            'party_name' => 'Lakas Campus',
+            'acronym' => 'LAKAS',
+            'platform_text' => 'Unified campus representation.',
+        ]);
+
+        $iecs1 = Student::query()->create([
+            'student_id' => '26-1001', 'first_name' => 'Ana', 'last_name' => 'IecsA',
+            'institute_name' => 'IECS', 'program_name' => 'BSIT', 'year_level' => 3,
+            'school_year' => '2026-2027', 'semester' => '1st',
+            'password_hash' => Hash::make('Pass1234!'), 'status' => 'active',
+        ]);
+        $iecs2 = Student::query()->create([
+            'student_id' => '26-1002', 'first_name' => 'Ben', 'last_name' => 'IecsB',
+            'institute_name' => 'IECS', 'program_name' => 'BSIT', 'year_level' => 3,
+            'school_year' => '2026-2027', 'semester' => '1st',
+            'password_hash' => Hash::make('Pass1234!'), 'status' => 'active',
+        ]);
+        $iag1 = Student::query()->create([
+            'student_id' => '26-2001', 'first_name' => 'Cara', 'last_name' => 'IagA',
+            'institute_name' => 'IAG', 'program_name' => 'BSA', 'year_level' => 3,
+            'school_year' => '2026-2027', 'semester' => '1st',
+            'password_hash' => Hash::make('Pass1234!'), 'status' => 'active',
+        ]);
+
+        // BUG-01: Same party CAN register a Governor in IECS AND a Governor in IAG
+        $this->actingAs($admin, 'web')
+            ->post(route('admin.candidates.store'), [
+                'student_id' => $iecs1->student_id,
+                'position_id' => $posGov->position_id,
+                'party_id' => $party->party_id,
+                'election_id' => $election->election_id,
+                'platform_text' => 'IECS platform',
+                'approved' => '1',
+            ])
+            ->assertRedirect(route('admin.candidates.index'));
+
+        $this->actingAs($admin, 'web')
+            ->post(route('admin.candidates.store'), [
+                'student_id' => $iag1->student_id,
+                'position_id' => $posGov->position_id,
+                'party_id' => $party->party_id,
+                'election_id' => $election->election_id,
+                'platform_text' => 'IAG platform',
+                'approved' => '1',
+            ])
+            ->assertRedirect(route('admin.candidates.index'));
+
+        // Same party CANNOT register a second Governor in IECS
+        $this->actingAs($admin, 'web')
+            ->post(route('admin.candidates.store'), [
+                'student_id' => $iecs2->student_id,
+                'position_id' => $posGov->position_id,
+                'party_id' => $party->party_id,
+                'election_id' => $election->election_id,
+                'platform_text' => 'Duplicate IECS platform',
+                'approved' => '1',
+            ])
+            ->assertSessionHasErrors('student_id');
+
+        // ApprovalService also blocks duplicate same-institute party slate
+        $approval = app(ApprovalService::class);
+        $dupReq = $approval->submitRequest('create', 'candidate', null, [
+            'student_id' => $iecs2->student_id,
+            'position_id' => $posGov->position_id,
+            'party_id' => $party->party_id,
+            'election_id' => $election->election_id,
+            'platform_text' => 'Staff duplicate IECS',
+            'approved' => 1,
+        ], $staff->user_id);
+        $this->assertFalse($approval->approveRequest($dupReq->id, $admin->user_id)['ok']);
+
+        // Cast 3 votes for IECS Gov and 1 vote for IAG Gov
+        $candIecs = Candidate::query()->where('student_id', $iecs1->student_id)->firstOrFail();
+        $candIag = Candidate::query()->where('student_id', $iag1->student_id)->firstOrFail();
+
+        for ($i = 1; $i <= 3; $i++) {
+            $b = Ballot::query()->create([
+                'election_id' => $election->election_id,
+                'submitted_at' => now(),
+                'signature_hash' => hash('sha256', "iecs-{$i}"),
+                'receipt_code' => "IECSCODE000{$i}",
+            ]);
+            Vote::query()->create([
+                'ballot_id' => $b->ballot_id,
+                'position_id' => $posGov->position_id,
+                'candidate_id' => $candIecs->candidate_id,
+                'cast_at' => now(),
+            ]);
+        }
+        $bIag = Ballot::query()->create([
+            'election_id' => $election->election_id,
+            'submitted_at' => now(),
+            'signature_hash' => hash('sha256', 'iag-1'),
+            'receipt_code' => 'IAGCODE00001',
+        ]);
+        Vote::query()->create([
+            'ballot_id' => $bIag->ballot_id,
+            'position_id' => $posGov->position_id,
+            'candidate_id' => $candIag->candidate_id,
+            'cast_at' => now(),
+        ]);
+
+        // BUG-14: TallyService must produce TWO independent Governor races & TWO winners (not collapse IAG under IECS)
+        TallyService::forgetCache($election->election_id);
+        $tally = app(TallyService::class)->getElectionTally($election->election_id);
+
+        $iecsKey = $posGov->position_id . '::iecs';
+        $iagKey = $posGov->position_id . '::iag';
+
+        $this->assertArrayHasKey($iecsKey, $tally['vote_tally']);
+        $this->assertArrayHasKey($iagKey, $tally['vote_tally']);
+        $this->assertSame('Governor — IECS', $tally['vote_tally'][$iecsKey]['position_name']);
+        $this->assertSame('Governor — IAG', $tally['vote_tally'][$iagKey]['position_name']);
+        $this->assertSame(100.0, $tally['vote_tally'][$iecsKey]['candidates'][0]['percentage']);
+        $this->assertSame(100.0, $tally['vote_tally'][$iagKey]['candidates'][0]['percentage']);
+
+        $this->assertArrayHasKey($iecsKey, $tally['winners']);
+        $this->assertArrayHasKey($iagKey, $tally['winners']);
+        $this->assertSame($candIecs->candidate_id, $tally['winners'][$iecsKey]['winners'][0]['candidate_id']);
+        $this->assertSame($candIag->candidate_id, $tally['winners'][$iagKey]['winners'][0]['candidate_id']);
+    }
+
+    public function test_shared_campus_lab_nat_ip_allows_many_students_to_login_and_cast_ballots(): void
+    {
+        $admin = User::query()->create([
+            'username' => 'admin',
+            'email' => 'admin@cpsc.edu.ph',
+            'password_hash' => Hash::make('AdminPass123!'),
+            'role' => 'admin',
+        ]);
+
+        $election = Election::query()->create([
+            'name' => 'Campus Lab Stress Test',
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'start_at' => now()->subHour(),
+            'end_at' => now()->addHours(2),
+            'user_id' => $admin->user_id,
+        ]);
+
+        $posPres = Position::query()->create(['position_name' => 'President', 'description' => 'Chief']);
+        $candStudent = Student::query()->create([
+            'student_id' => '26-0001', 'first_name' => 'Cand', 'last_name' => 'Pres',
+            'institute_name' => 'IECS', 'program_name' => 'BSIT', 'year_level' => 3,
+            'school_year' => '2026-2027', 'semester' => '1st',
+            'password_hash' => Hash::make('VoterPass2026!'), 'status' => 'active',
+        ]);
+        $cand = Candidate::query()->create([
+            'student_id' => $candStudent->student_id,
+            'election_id' => $election->election_id,
+            'position_id' => $posPres->position_id,
+            'approved' => true,
+        ]);
+
+        $labIp = '192.168.10.50';
+        $passwordHash = Hash::make('VoterPass2026!');
+
+        // BUG-05 & BUG-06: 25 distinct students from one shared lab IP log in AND 15 cast ballots with zero 429s
+        for ($i = 1; $i <= 25; $i++) {
+            $sid = sprintf('26-%04d', 3000 + $i);
+            $student = Student::query()->create([
+                'student_id' => $sid, 'first_name' => 'Lab', 'last_name' => "Voter{$i}",
+                'institute_name' => 'IECS', 'program_name' => 'BSIT', 'year_level' => 2,
+                'school_year' => '2026-2027', 'semester' => '1st',
+                'password_hash' => $passwordHash, 'status' => 'active',
+            ]);
+
+            $loginRes = $this->withServerVariables(['REMOTE_ADDR' => $labIp])
+                ->post(route('student.login.post'), [
+                    'student_id' => $sid,
+                    'password' => 'VoterPass2026!',
+                ]);
+            $this->assertNotSame(429, $loginRes->getStatusCode(), "Lab login #{$i} should not hit HTTP 429.");
+
+            if ($i <= 15) {
+                $castRes = $this->actingAs($student, 'student')
+                    ->withServerVariables(['REMOTE_ADDR' => $labIp])
+                    ->post(route('student.ballot.cast'), [
+                        'election_id' => $election->election_id,
+                        'vote' => [$posPres->position_id => $cand->candidate_id],
+                    ]);
+                $this->assertNotSame(429, $castRes->getStatusCode(), "Lab ballot cast #{$i} should not hit HTTP 429.");
+                $castRes->assertRedirect(route('student.ballot', ['election_id' => $election->election_id]));
+                $castRes->assertSessionHas('ballot_receipt');
+            }
+
+            $this->post(route('student.logout'));
+        }
+
+        $this->assertSame(15, Ballot::query()->where('election_id', $election->election_id)->count());
+
+        // Single student spamming >10 ballot POSTs still hits per-student HTTP 429
+        $spammer = Student::query()->find('26-3001');
+        $hit429 = false;
+        for ($attempt = 1; $attempt <= 12; $attempt++) {
+            $res = $this->actingAs($spammer, 'student')
+                ->withServerVariables(['REMOTE_ADDR' => $labIp])
+                ->post(route('student.ballot.cast'), [
+                    'election_id' => $election->election_id,
+                    'vote' => [$posPres->position_id => $cand->candidate_id],
+                ]);
+            if ($res->getStatusCode() === 429) {
+                $hit429 = true;
+                break;
+            }
+        }
+        $this->assertTrue($hit429, 'Single student spamming >10 ballot submissions per minute must still hit HTTP 429.');
+    }
+
+    public function test_candidate_and_student_deletion_are_blocked_when_votes_or_participation_exist(): void
+    {
+        $admin = User::query()->create([
+            'username' => 'admin',
+            'email' => 'admin@cpsc.edu.ph',
+            'password_hash' => Hash::make('AdminPass123!'),
+            'role' => 'admin',
+        ]);
+        $staff = User::query()->create([
+            'username' => 'staff',
+            'email' => 'staff@cpsc.edu.ph',
+            'password_hash' => Hash::make('StaffPass123!'),
+            'role' => 'staff',
+        ]);
+
+        $election = Election::query()->create([
+            'name' => 'Protected Tally Election',
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'start_at' => now()->subHours(3),
+            'end_at' => now()->subHour(),
+            'status' => 'completed',
+            'user_id' => $admin->user_id,
+        ]);
+
+        $posPres = Position::query()->create(['position_name' => 'President', 'description' => 'Chief']);
+        $candStudent = Student::query()->create([
+            'student_id' => '26-4001', 'first_name' => 'Cand', 'last_name' => 'Protected',
+            'institute_name' => 'IECS', 'program_name' => 'BSIT', 'year_level' => 3,
+            'school_year' => '2026-2027', 'semester' => '1st',
+            'password_hash' => Hash::make('Pass1234!'), 'status' => 'active',
+        ]);
+        $voterStudent = Student::query()->create([
+            'student_id' => '26-4002', 'first_name' => 'Voter', 'last_name' => 'Protected',
+            'institute_name' => 'IECS', 'program_name' => 'BSIT', 'year_level' => 2,
+            'school_year' => '2026-2027', 'semester' => '1st',
+            'password_hash' => Hash::make('Pass1234!'), 'status' => 'active',
+        ]);
+        $cand = Candidate::query()->create([
+            'student_id' => $candStudent->student_id,
+            'election_id' => $election->election_id,
+            'position_id' => $posPres->position_id,
+            'approved' => true,
+        ]);
+
+        $ballot = Ballot::query()->create([
+            'election_id' => $election->election_id,
+            'submitted_at' => now()->subHours(2),
+            'signature_hash' => hash('sha256', 'protected-ballot'),
+            'receipt_code' => 'PROTCODE0001',
+        ]);
+        Vote::query()->create([
+            'ballot_id' => $ballot->ballot_id,
+            'position_id' => $posPres->position_id,
+            'candidate_id' => $cand->candidate_id,
+            'cast_at' => now()->subHours(2),
+        ]);
+        VoterParticipation::query()->create([
+            'election_id' => $election->election_id,
+            'student_id' => $voterStudent->student_id,
+            'voted_at' => now()->subHours(2),
+        ]);
+
+        // BUG-15: Direct admin delete of candidate with votes must be blocked
+        $this->actingAs($admin, 'web')
+            ->delete(route('admin.candidates.destroy', $cand))
+            ->assertSessionHasErrors('candidate');
+        $this->assertDatabaseHas('candidate', ['candidate_id' => $cand->candidate_id]);
+        $this->assertSame(1, Vote::query()->where('candidate_id', $cand->candidate_id)->count());
+
+        // Direct admin delete of student who is a candidate with votes must be blocked
+        $this->actingAs($admin, 'web')
+            ->delete(route('admin.students.destroy', $candStudent))
+            ->assertSessionHasErrors('student');
+        $this->assertDatabaseHas('student', ['student_id' => $candStudent->student_id]);
+
+        // Direct admin delete of student who participated in voting must be blocked
+        $this->actingAs($admin, 'web')
+            ->delete(route('admin.students.destroy', $voterStudent))
+            ->assertSessionHasErrors('student');
+        $this->assertDatabaseHas('student', ['student_id' => $voterStudent->student_id]);
+
+        // Pre-queued staff deletion requests must also be rejected atomically upon approval
+        $approval = app(ApprovalService::class);
+        $candDelReq = $approval->submitRequest('delete', 'candidate', $cand->candidate_id, [], $staff->user_id);
+        $this->assertFalse($approval->approveRequest($candDelReq->id, $admin->user_id)['ok']);
+
+        $studDelReq = $approval->submitRequest('delete', 'student', $candStudent->student_id, [], $staff->user_id);
+        $this->assertFalse($approval->approveRequest($studDelReq->id, $admin->user_id)['ok']);
+
+        $this->assertSame(1, Vote::query()->where('candidate_id', $cand->candidate_id)->count());
     }
 }

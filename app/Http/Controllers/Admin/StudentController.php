@@ -3,9 +3,13 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Ballot;
+use App\Models\Candidate;
 use App\Models\Institute;
 use App\Models\PendingRequest;
 use App\Models\Student;
+use App\Models\Vote;
+use App\Models\VoterParticipation;
 use App\Services\ApprovalService;
 use App\Services\AuditService;
 use App\Services\RegistrarSpreadsheetService;
@@ -317,7 +321,16 @@ class StudentController extends Controller
                 $errors[] = "Row {$lineNum} ({$sid}): missing institute or program.";
                 continue;
             }
-            $instituteName = $canonicalInstitutes[strtolower($rawInstitute)] ?? $rawInstitute;
+            if (!empty($canonicalInstitutes)) {
+                $canonical = $canonicalInstitutes[strtolower($rawInstitute)] ?? null;
+                if ($canonical === null) {
+                    $errors[] = "Row {$lineNum} ({$sid}): unrecognized institute '{$rawInstitute}'. Must match a registered institute in the Institutes table.";
+                    continue;
+                }
+                $instituteName = $canonical;
+            } else {
+                $instituteName = $rawInstitute;
+            }
 
             $yearLevel = $spreadsheet->parseYearLevel($assoc['year_level'] ?? '');
             if ($yearLevel < 1 || $yearLevel > 6) {
@@ -462,6 +475,24 @@ class StudentController extends Controller
 
     public function destroy(Request $request, Student $student, ApprovalService $approvalService, AuditService $audit): RedirectResponse
     {
+        $candidateRows = Candidate::query()
+            ->where('student_id', $student->student_id)
+            ->get(['candidate_id', 'election_id']);
+
+        $hasProtectedCandidate = $candidateRows->isNotEmpty() && (
+            Vote::query()->whereIn('candidate_id', $candidateRows->pluck('candidate_id'))->exists()
+            || Ballot::query()->whereIn('election_id', $candidateRows->pluck('election_id')->unique())->exists()
+        );
+
+        if (
+            VoterParticipation::query()->where('student_id', $student->student_id)->exists()
+            || $hasProtectedCandidate
+        ) {
+            return back()->withErrors([
+                'student' => 'Cannot delete a student who has already voted or is a candidate in an election with cast ballots. Set their status to inactive instead.',
+            ]);
+        }
+
         $user = Auth::guard('web')->user();
         if ($user->isStaff()) {
             $approvalService->submitRequest('delete', 'student', $student->student_id, [

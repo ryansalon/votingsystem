@@ -11,8 +11,8 @@
 
     foreach ($candidates as $positionName => $group) {
       $posLower = strtolower(trim((string)$positionName));
-      $isCampus = in_array($posLower, \App\Services\BallotService::CAMPUS_WIDE_POSITIONS, true);
-      $isInstitute = in_array($posLower, \App\Services\BallotService::INSTITUTE_POSITIONS, true);
+      $isInstitute = \App\Services\BallotService::isInstitutePosition($posLower);
+      $isCampus = !$isInstitute;
 
       $items = [];
       $eligibleInGroup = 0;

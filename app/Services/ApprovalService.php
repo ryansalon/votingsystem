@@ -2,12 +2,16 @@
 
 namespace App\Services;
 
+use App\Models\Ballot;
 use App\Models\Candidate;
 use App\Models\Election;
 use App\Models\Notification;
 use App\Models\PendingRequest;
+use App\Models\Position;
 use App\Models\Student;
 use App\Models\User;
+use App\Models\Vote;
+use App\Models\VoterParticipation;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
@@ -82,6 +86,12 @@ class ApprovalService
                 if ($action === 'update' && $table === 'candidate' && !empty($data['toggle_approval'])) {
                     $cand = Candidate::query()->find($targetId);
                     if ($cand) {
+                        if (
+                            Vote::query()->where('candidate_id', $cand->candidate_id)->exists()
+                            || Ballot::query()->where('election_id', $cand->election_id)->exists()
+                        ) {
+                            return ['ok' => false, 'error' => 'Cannot change candidate approval once ballots have been cast in this election.'];
+                        }
                         $cand->approved = !$cand->approved;
                         $cand->save();
                     }
@@ -110,6 +120,29 @@ class ApprovalService
                     }
                     DB::table($table)->insert($filtered);
                 } elseif ($action === 'delete') {
+                    if ($table === 'candidate') {
+                        $cand = Candidate::query()->find($targetId);
+                        if ($cand && (
+                            Vote::query()->where('candidate_id', $cand->candidate_id)->exists()
+                            || Ballot::query()->where('election_id', $cand->election_id)->exists()
+                        )) {
+                            return ['ok' => false, 'error' => 'Cannot delete a candidate once ballots have been cast in this election.'];
+                        }
+                    } elseif ($table === 'student') {
+                        $candRows = Candidate::query()
+                            ->where('student_id', $targetId)
+                            ->get(['candidate_id', 'election_id']);
+                        $hasProtectedCand = $candRows->isNotEmpty() && (
+                            Vote::query()->whereIn('candidate_id', $candRows->pluck('candidate_id'))->exists()
+                            || Ballot::query()->whereIn('election_id', $candRows->pluck('election_id')->unique())->exists()
+                        );
+                        if (
+                            VoterParticipation::query()->where('student_id', $targetId)->exists()
+                            || $hasProtectedCand
+                        ) {
+                            return ['ok' => false, 'error' => 'Cannot delete a student who has already voted or is a candidate in an election with cast ballots.'];
+                        }
+                    }
                     DB::table($table)->where($pk, $targetId)->delete();
                 }
 
@@ -184,6 +217,27 @@ class ApprovalService
                 return 'Invalid election semester.';
             }
             $excludeId = ($action === 'update' && $targetId !== null) ? (int)$targetId : null;
+            if ($action === 'update' && $excludeId !== null) {
+                $existingElection = Election::query()->find($excludeId);
+                if ($existingElection) {
+                    $hasBallots = Ballot::query()->where('election_id', $excludeId)->exists();
+                    $statusNow = $existingElection->computedStatus();
+                    if ($hasBallots || in_array($statusNow, ['active', 'completed'], true)) {
+                        $newSy = (string) ($data['school_year'] ?? $existingElection->school_year);
+                        $newSem = (string) ($data['semester'] ?? $existingElection->semester);
+                        if ($newSy !== $existingElection->school_year || $newSem !== $existingElection->semester) {
+                            return 'Cannot change school year or semester once an election is active, completed, or has cast ballots.';
+                        }
+                        if ($statusNow === 'completed') {
+                            $newStart = \Illuminate\Support\Carbon::parse($startAt);
+                            $newEnd = \Illuminate\Support\Carbon::parse($endAt);
+                            if (!$newStart->equalTo($existingElection->start_at) || !$newEnd->equalTo($existingElection->end_at)) {
+                                return 'Cannot modify the polling schedule of a completed election.';
+                            }
+                        }
+                    }
+                }
+            }
             if ($this->hasOverlappingElection($startAt, $endAt, $excludeId)) {
                 return 'Election dates overlap with an existing election.';
             }
@@ -196,6 +250,23 @@ class ApprovalService
             $partyId = (int)($data['party_id'] ?? 0);
             $excludeCandId = ($action === 'update' && $targetId !== null) ? (int)$targetId : null;
 
+            if ($action === 'update' && $excludeCandId !== null) {
+                $existingCand = Candidate::query()->find($excludeCandId);
+                if ($existingCand && (
+                    Vote::query()->where('candidate_id', $existingCand->candidate_id)->exists()
+                    || Ballot::query()->where('election_id', $existingCand->election_id)->exists()
+                )) {
+                    $structuralChanged = ($studentId !== '' && $studentId !== $existingCand->student_id)
+                        || ($positionId > 0 && $positionId !== (int) $existingCand->position_id)
+                        || ($electionId > 0 && $electionId !== (int) $existingCand->election_id)
+                        || ((bool) $existingCand->approved && array_key_exists('approved', $data) && !$data['approved']);
+                    if ($structuralChanged) {
+                        return 'Cannot change candidate student, position, election, or revoke approval once ballots have been cast.';
+                    }
+                }
+            }
+
+            $studentRow = null;
             if ($studentId !== '' && $electionId > 0) {
                 $dup = Candidate::query()
                     ->where('student_id', $studentId)
@@ -206,7 +277,7 @@ class ApprovalService
                     return 'Student is already a candidate in this election.';
                 }
 
-                $studentRow = Student::query()->where('student_id', $studentId)->first(['school_year', 'semester', 'status']);
+                $studentRow = Student::query()->where('student_id', $studentId)->first(['school_year', 'semester', 'status', 'institute_name']);
                 $electionRow = Election::query()->where('election_id', $electionId)->first(['school_year', 'semester']);
                 if (!$studentRow || !$electionRow || $studentRow->school_year !== $electionRow->school_year || $studentRow->semester !== $electionRow->semester) {
                     return 'Student term (school year and semester) does not match election term.';
@@ -217,14 +288,27 @@ class ApprovalService
             }
 
             if ($partyId > 0 && $positionId > 0 && $electionId > 0) {
+                $positionRow = Position::query()->find($positionId);
+                $isInstitutePos = $positionRow && in_array(
+                    strtolower(trim((string) $positionRow->position_name)),
+                    BallotService::INSTITUTE_POSITIONS,
+                    true
+                );
+
                 $partyDup = Candidate::query()
-                    ->where('party_id', $partyId)
-                    ->where('position_id', $positionId)
-                    ->where('election_id', $electionId)
-                    ->when($excludeCandId, fn ($q) => $q->where('candidate_id', '!=', $excludeCandId))
+                    ->where('candidate.party_id', $partyId)
+                    ->where('candidate.position_id', $positionId)
+                    ->where('candidate.election_id', $electionId)
+                    ->when($excludeCandId, fn ($q) => $q->where('candidate.candidate_id', '!=', $excludeCandId))
+                    ->when($isInstitutePos && $studentRow, function ($q) use ($studentRow) {
+                        $q->join('student', 'candidate.student_id', '=', 'student.student_id')
+                            ->where('student.institute_name', $studentRow->institute_name);
+                    })
                     ->exists();
                 if ($partyDup) {
-                    return 'This party already has a candidate for this position in the selected election.';
+                    return $isInstitutePos && $studentRow
+                        ? "This party already has a candidate for {$positionRow->position_name} in {$studentRow->institute_name} for the selected election."
+                        : 'This party already has a candidate for this position in the selected election.';
                 }
             }
         }
