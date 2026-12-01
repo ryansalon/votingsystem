@@ -61,14 +61,27 @@ class TallyService
                 ->where('election_id', $electionId)
                 ->count();
 
-            $eligibleStudents = (int)Student::query()
+            $activeEligible = (int)Student::query()
                 ->where('status', 'active')
                 ->where('school_year', $election->school_year)
                 ->where('semester', $election->semester)
                 ->count();
 
+            $deactivatedParticipants = (int)DB::table('voter_participation as vp')
+                ->leftJoin('student as s', 'vp.student_id', '=', 's.student_id')
+                ->where('vp.election_id', $electionId)
+                ->where(function ($q) use ($election) {
+                    $q->whereNull('s.student_id')
+                        ->orWhere('s.status', '!=', 'active')
+                        ->orWhere('s.school_year', '!=', $election->school_year)
+                        ->orWhere('s.semester', '!=', $election->semester);
+                })
+                ->count();
+
+            $eligibleStudents = max($totalVotes, $activeEligible + $deactivatedParticipants);
+
             $voterTurnout = $eligibleStudents > 0
-                ? round(($totalVotes / $eligibleStudents) * 100, 2)
+                ? min(100.0, round(($totalVotes / $eligibleStudents) * 100, 2))
                 : 0.0;
 
             // Direct indexed join (candidate.election_id scopes votes to this election without subquery)
@@ -88,6 +101,7 @@ class TallyService
                     's.last_name',
                     's.year_level',
                     's.program_name',
+                    's.institute_name',
                     'pt.party_name',
                     'pt.acronym',
                     'c.photo_url'
@@ -101,6 +115,7 @@ class TallyService
                     's.last_name',
                     's.year_level',
                     's.program_name',
+                    's.institute_name',
                     'pt.party_name',
                     'pt.acronym',
                     'c.photo_url',
@@ -111,11 +126,29 @@ class TallyService
             $voteTally = [];
             foreach ($rows as $row) {
                 $pid = (int)$row->position_id;
-                if (!isset($voteTally[$pid])) {
-                    $voteTally[$pid] = [
+                $basePosName = (string)$row->position_name;
+                $instName = trim((string)($row->institute_name ?? ''));
+                $isInstituteScoped = in_array(
+                    strtolower(trim($basePosName)),
+                    BallotService::INSTITUTE_POSITIONS,
+                    true
+                );
+
+                // Campus-wide races stay keyed by integer position_id; institute races split per institute
+                $raceKey = ($isInstituteScoped && $instName !== '')
+                    ? $pid . '::' . strtolower($instName)
+                    : $pid;
+                $displayPosName = ($isInstituteScoped && $instName !== '')
+                    ? "{$basePosName} — {$instName}"
+                    : $basePosName;
+
+                if (!isset($voteTally[$raceKey])) {
+                    $voteTally[$raceKey] = [
                         'position_id' => $pid,
-                        'position_name' => $row->position_name,
-                        'priority' => Position::priority((string)$row->position_name),
+                        'position_name' => $displayPosName,
+                        'base_position_name' => $basePosName,
+                        'institute_name' => $isInstituteScoped ? $instName : null,
+                        'priority' => Position::priority($basePosName),
                         'total_votes' => 0,
                         'is_draw' => false,
                         'candidates' => [],
@@ -129,30 +162,35 @@ class TallyService
                 $photoClean = trim((string)($row->photo_url ?? ''));
                 $photoClean = $photoClean !== '' ? ltrim(preg_replace('#^(\.\./)+#', '', $photoClean), '/') : 'uploads/default.png';
 
-                $voteTally[$pid]['candidates'][] = [
+                $voteTally[$raceKey]['candidates'][] = [
                     'candidate_id' => (int)$row->candidate_id,
                     'candidate_name' => $candName !== '' ? $candName : 'Unknown Candidate',
                     'year_level' => $row->year_level,
                     'program_name' => $row->program_name,
+                    'institute_name' => $instName,
                     'party_name' => $row->party_name,
                     'acronym' => $row->acronym,
                     'photo_url' => asset($photoClean),
                     'vote_count' => $vc,
                     'percentage' => 0.0,
                 ];
-                $voteTally[$pid]['total_votes'] += $vc;
+                $voteTally[$raceKey]['total_votes'] += $vc;
             }
 
             uasort($voteTally, static function (array $a, array $b): int {
                 if ($a['priority'] !== $b['priority']) {
                     return $a['priority'] <=> $b['priority'];
                 }
-                return strcasecmp($a['position_name'], $b['position_name']);
+                $baseCmp = strcasecmp((string)($a['base_position_name'] ?? $a['position_name']), (string)($b['base_position_name'] ?? $b['position_name']));
+                if ($baseCmp !== 0) {
+                    return $baseCmp;
+                }
+                return strcasecmp((string)($a['institute_name'] ?? ''), (string)($b['institute_name'] ?? ''));
             });
 
             $winners = [];
-            foreach ($voteTally as $pid => $pdata) {
-                usort($voteTally[$pid]['candidates'], static function (array $a, array $b): int {
+            foreach ($voteTally as $raceKey => $pdata) {
+                usort($voteTally[$raceKey]['candidates'], static function (array $a, array $b): int {
                     if ($a['vote_count'] !== $b['vote_count']) {
                         return $b['vote_count'] <=> $a['vote_count'];
                     }
@@ -161,8 +199,8 @@ class TallyService
 
                 $posTotal = $pdata['total_votes'];
                 $maxVotes = 0;
-                foreach ($voteTally[$pid]['candidates'] as $idx => $c) {
-                    $voteTally[$pid]['candidates'][$idx]['percentage'] = $posTotal > 0
+                foreach ($voteTally[$raceKey]['candidates'] as $idx => $c) {
+                    $voteTally[$raceKey]['candidates'][$idx]['percentage'] = $posTotal > 0
                         ? round(($c['vote_count'] / $posTotal) * 100, 2)
                         : 0.0;
                     if ($c['vote_count'] > $maxVotes) {
@@ -172,12 +210,14 @@ class TallyService
 
                 if ($maxVotes > 0) {
                     $top = array_values(array_filter(
-                        $voteTally[$pid]['candidates'],
+                        $voteTally[$raceKey]['candidates'],
                         static fn (array $c): bool => $c['vote_count'] === $maxVotes
                     ));
-                    $voteTally[$pid]['is_draw'] = count($top) > 1;
-                    $winners[$pid] = [
+                    $voteTally[$raceKey]['is_draw'] = count($top) > 1;
+                    $winners[$raceKey] = [
+                        'position_id' => $pdata['position_id'],
                         'position_name' => $pdata['position_name'],
+                        'institute_name' => $pdata['institute_name'],
                         'winners' => $top,
                     ];
                 }
