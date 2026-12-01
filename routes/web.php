@@ -26,22 +26,22 @@ Route::get('/', [HomeController::class, 'index'])->name('home');
 Route::get('/forgot-password', [HomeController::class, 'forgotPassword'])->name('password.help');
 Route::get('/verify-receipt', [ReceiptVerificationController::class, 'show'])->name('receipt.verify');
 Route::post('/verify-receipt', [ReceiptVerificationController::class, 'check'])
-    ->middleware('throttle:20,1')
+    ->middleware('throttle:receipt-verify')
     ->name('receipt.verify.check');
 
 Route::get('/student/login', [StudentAuthController::class, 'showLogin'])->name('student.login');
 Route::post('/student/login', [StudentAuthController::class, 'login'])
-    ->middleware('throttle:20,1')
+    ->middleware('throttle:student-login')
     ->name('student.login.post');
 Route::get('/student/signup', [StudentAuthController::class, 'showSignup'])->name('student.signup');
 Route::post('/student/signup', [StudentAuthController::class, 'signup'])
-    ->middleware('throttle:15,1')
+    ->middleware('throttle:student-signup')
     ->name('student.signup.post');
 Route::post('/student/logout', [StudentAuthController::class, 'logout'])->name('student.logout');
 
 Route::get('/staff/login', [StaffAdminAuthController::class, 'showLogin'])->name('staff.login');
 Route::post('/staff/login', [StaffAdminAuthController::class, 'login'])
-    ->middleware('throttle:20,1')
+    ->middleware('throttle:staff-login')
     ->name('staff.login.post');
 Route::post('/staff/logout', [StaffAdminAuthController::class, 'logout'])->name('staff.logout');
 
@@ -54,12 +54,12 @@ Route::middleware('student.auth')->prefix('student')->name('student.')->group(fu
 
     Route::get('/ballot', [BallotController::class, 'show'])->name('ballot');
     Route::post('/ballot', [BallotController::class, 'cast'])
-        ->middleware('throttle:10,1')
+        ->middleware('throttle:ballot-cast')
         ->name('ballot.cast');
 
     Route::get('/account/password', [AccountPasswordController::class, 'showStudent'])->name('password.edit');
     Route::put('/account/password', [AccountPasswordController::class, 'updateStudent'])
-        ->middleware('throttle:10,1')
+        ->middleware('throttle:password-update')
         ->name('password.update');
 });
 
@@ -69,7 +69,7 @@ Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(fu
 
     Route::get('/account/password', [AccountPasswordController::class, 'showOfficial'])->name('password.edit');
     Route::put('/account/password', [AccountPasswordController::class, 'updateOfficial'])
-        ->middleware('throttle:10,1')
+        ->middleware('throttle:password-update')
         ->name('password.update');
 
     // Students
@@ -135,7 +135,7 @@ Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(fu
     Route::get('/ballots/export', [BallotRecordController::class, 'exportCsv'])->name('ballots.export');
     Route::get('/tally', [TallyController::class, 'index'])->name('tally.index');
     Route::get('/tally/live', [TallyController::class, 'live'])
-        ->middleware('throttle:30,1')
+        ->middleware('throttle:tally-live')
         ->name('tally.live');
 
     // Admin-only: User Accounts, Pending Approvals & Audit Log
