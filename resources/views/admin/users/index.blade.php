@@ -53,7 +53,7 @@
                 <div style="display:flex; gap:6px;">
                   <a href="{{ route('admin.users.edit', $u) }}" class="btn btn-secondary btn-sm">Edit</a>
                   @if ($u->user_id !== auth('web')->id())
-                    <form method="POST" action="{{ route('admin.users.destroy', $u) }}" onsubmit="return confirm('Delete user {{ $u->username }}?');">
+                    <form method="POST" action="{{ route('admin.users.destroy', $u) }}" data-confirm="Delete user {{ $u->username }}?">
                       @csrf
                       @method('DELETE')
                       <button type="submit" class="btn btn-danger btn-sm">Delete</button>

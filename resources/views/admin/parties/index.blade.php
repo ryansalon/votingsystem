@@ -48,7 +48,7 @@
               <td>
                 <div style="display:flex; gap:6px;">
                   <a href="{{ route('admin.parties.edit', $party) }}" class="btn btn-secondary btn-sm">Edit</a>
-                  <form method="POST" action="{{ route('admin.parties.destroy', $party) }}" onsubmit="return confirm('Delete this party?');">
+                  <form method="POST" action="{{ route('admin.parties.destroy', $party) }}" data-confirm="Delete this party?">
                     @csrf
                     @method('DELETE')
                     <button type="submit" class="btn btn-danger btn-sm">Delete</button>

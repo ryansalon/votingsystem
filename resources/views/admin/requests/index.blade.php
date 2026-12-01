@@ -37,7 +37,7 @@
         <thead>
           <tr>
             @if ($status === 'pending')
-              <th style="width:32px;"><input type="checkbox" aria-label="Select all requests" onclick="document.querySelectorAll('.req-cb').forEach(cb => cb.checked = this.checked)"></th>
+              <th style="width:32px;"><input type="checkbox" aria-label="Select all requests" data-select-all=".req-cb"></th>
             @endif
             <th>ID</th>
             <th>Staff Member</th>

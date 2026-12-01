@@ -89,7 +89,7 @@
             <tr>
               <td>
                 <div style="display:flex; align-items:center; gap:10px;">
-                  <img src="{{ $c->resolvedPhotoUrl() }}" alt="{{ $c->student?->full_name }}" class="avatar" onerror="this.src='{{ asset('uploads/default.png') }}'">
+                  <img src="{{ $c->resolvedPhotoUrl() }}" alt="{{ $c->student?->full_name }}" class="avatar" data-fallback-src="{{ asset('uploads/default.png') }}">
                   <div>
                     <strong>{{ $c->student?->full_name }}</strong>
                     <div style="font-size:0.8rem; color:var(--cpsc-muted);">{{ $c->student?->institute_name }}</div>
@@ -112,7 +112,7 @@
               <td>
                 <div style="display:flex; gap:6px;">
                   <a href="{{ route('admin.candidates.edit', $c) }}" class="btn btn-secondary btn-sm">Edit</a>
-                  <form method="POST" action="{{ route('admin.candidates.destroy', $c) }}" onsubmit="return confirm('Delete this candidate?');">
+                  <form method="POST" action="{{ route('admin.candidates.destroy', $c) }}" data-confirm="Delete this candidate?">
                     @csrf
                     @method('DELETE')
                     <button type="submit" class="btn btn-danger btn-sm">Delete</button>

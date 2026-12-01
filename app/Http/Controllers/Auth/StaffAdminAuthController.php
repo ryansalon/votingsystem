@@ -33,8 +33,15 @@ class StaffAdminAuthController extends Controller
 
         $username = trim($validated['username']);
         $key = 'staff-login:' . strtolower($username) . '|' . $request->ip();
-        if (RateLimiter::tooManyAttempts($key, 5)) {
-            $mins = max(1, (int)ceil(RateLimiter::availableIn($key) / 60));
+        $acctKey = 'staff-login-acct:' . strtolower($username);
+        $ipTripped = RateLimiter::tooManyAttempts($key, 5);
+        $acctTripped = RateLimiter::tooManyAttempts($acctKey, 15);
+        if ($ipTripped || $acctTripped) {
+            $waitSec = max(
+                $ipTripped ? RateLimiter::availableIn($key) : 0,
+                $acctTripped ? RateLimiter::availableIn($acctKey) : 0
+            );
+            $mins = max(1, (int)ceil($waitSec / 60));
             return back()
                 ->withInput(['username' => $username, 'role' => $validated['role']])
                 ->with('auth_error_kind', 'throttle')
@@ -52,6 +59,7 @@ class StaffAdminAuthController extends Controller
 
         if (!$user || !$passwordMatches) {
             RateLimiter::hit($key, 600);
+            RateLimiter::hit($acctKey, 900);
             return back()
                 ->withInput(['username' => $username, 'role' => $validated['role']])
                 ->with('auth_error_kind', 'credentials')
@@ -59,6 +67,7 @@ class StaffAdminAuthController extends Controller
         }
 
         RateLimiter::clear($key);
+        RateLimiter::clear($acctKey);
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
 

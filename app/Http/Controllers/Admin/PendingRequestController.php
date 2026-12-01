@@ -64,7 +64,7 @@ class PendingRequestController extends Controller
         return back()->withErrors(['request' => $res['error']]);
     }
 
-    public function bulk(Request $request, ApprovalService $approvalService): RedirectResponse
+    public function bulk(Request $request, ApprovalService $approvalService, \App\Services\AuditService $audit): RedirectResponse
     {
         $validated = $request->validate([
             'action' => ['required', 'in:approve,reject'],
@@ -74,6 +74,7 @@ class PendingRequestController extends Controller
 
         $adminId = (int)Auth::guard('web')->id();
         $ok = 0;
+        $processedIds = [];
         $errors = [];
 
         foreach ($validated['ids'] as $id) {
@@ -82,6 +83,7 @@ class PendingRequestController extends Controller
                 : $approvalService->rejectRequest((int)$id, $adminId);
             if ($res['ok']) {
                 $ok++;
+                $processedIds[] = (int)$id;
             } else {
                 $errors[] = "#{$id}: {$res['error']}";
             }
@@ -89,6 +91,12 @@ class PendingRequestController extends Controller
 
         $redirect = back();
         if ($ok > 0) {
+            \Illuminate\Support\Facades\Cache::forget('admin:sidebar_counts');
+            \Illuminate\Support\Facades\Cache::forget('admin:dashboard_stats');
+            $audit->log('request.bulk_' . $validated['action'], 'pending_requests', null, [
+                'count' => $ok,
+                'ids' => $processedIds,
+            ], $request);
             $redirect = $redirect->with('status', "{$ok} request(s) processed.");
         }
         if (!empty($errors)) {

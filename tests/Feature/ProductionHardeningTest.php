@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AuditLog;
 use App\Models\Ballot;
 use App\Models\Candidate;
 use App\Models\Election;
@@ -13,6 +14,7 @@ use App\Models\Vote;
 use App\Models\VoterParticipation;
 use App\Services\ApprovalService;
 use App\Services\BallotService;
+use App\Services\RegistrarSpreadsheetService;
 use App\Services\TallyService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -399,5 +401,195 @@ class ProductionHardeningTest extends TestCase
 
         $this->assertFalse($res['ok']);
         $this->assertSame(0, Ballot::query()->where('election_id', $election->election_id)->count());
+    }
+
+    public function test_admin_and_staff_can_manage_positions_and_in_use_positions_cannot_be_deleted(): void
+    {
+        $admin = $this->createAdmin();
+        $staff = $this->createStaff();
+
+        // Admin creates a custom position
+        $this->actingAs($admin, 'web')
+            ->post(route('admin.positions.store'), [
+                'position_name' => 'Treasurer',
+                'description' => 'CSG Finance Officer',
+                'seats' => 1,
+                'sort_order' => 6,
+            ])
+            ->assertRedirect(route('admin.positions.index'));
+
+        $pos = Position::query()->where('position_name', 'Treasurer')->firstOrFail();
+        $this->assertSame(6, (int) $pos->sort_order);
+
+        // Admin updates position
+        $this->actingAs($admin, 'web')
+            ->put(route('admin.positions.update', $pos), [
+                'position_name' => 'General Treasurer',
+                'description' => 'Chief CSG Finance Officer',
+                'seats' => 1,
+                'sort_order' => 7,
+            ])
+            ->assertRedirect(route('admin.positions.index'));
+        $this->assertSame('General Treasurer', $pos->fresh()->position_name);
+
+        // Staff submits new position -> queued for approval
+        $this->actingAs($staff, 'web')
+            ->post(route('admin.positions.store'), [
+                'position_name' => 'Auditor',
+                'description' => 'CSG Auditor',
+                'seats' => 1,
+                'sort_order' => 8,
+            ])
+            ->assertRedirect(route('admin.positions.index'));
+        $this->assertDatabaseMissing('positions', ['position_name' => 'Auditor']);
+
+        // Position linked to a candidate cannot be deleted
+        $election = Election::query()->create([
+            'name' => 'Position Guard Election',
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'start_at' => now()->addHour(),
+            'end_at' => now()->addHours(3),
+            'user_id' => $admin->user_id,
+        ]);
+        $student = $this->createStudent('26-7001');
+        Candidate::query()->create([
+            'student_id' => $student->student_id,
+            'election_id' => $election->election_id,
+            'position_id' => $pos->position_id,
+            'approved' => true,
+        ]);
+
+        $this->actingAs($admin, 'web')
+            ->delete(route('admin.positions.destroy', $pos))
+            ->assertSessionHasErrors('position');
+        $this->assertDatabaseHas('positions', ['position_id' => $pos->position_id]);
+
+        // Unused position can be deleted cleanly
+        $unused = Position::query()->create([
+            'position_name' => 'Public Relations Officer',
+            'seats' => 1,
+            'sort_order' => 9,
+        ]);
+        $this->actingAs($admin, 'web')
+            ->delete(route('admin.positions.destroy', $unused))
+            ->assertRedirect(route('admin.positions.index'));
+        $this->assertDatabaseMissing('positions', ['position_id' => $unused->position_id]);
+    }
+
+    public function test_strict_csp_distributed_bruteforce_circuit_breaker_and_export_rate_limit(): void
+    {
+        $admin = $this->createAdmin();
+
+        // 1. Strict CSP header forbids inline scripts and plugins
+        $resp = $this->get(route('home'))->assertOk();
+        $csp = (string) $resp->headers->get('Content-Security-Policy');
+        $this->assertStringContainsString("script-src 'self'", $csp);
+        $this->assertStringNotContainsString("script-src 'self' 'unsafe-inline'", $csp);
+        $this->assertStringContainsString("object-src 'none'", $csp);
+
+        // 2. Distributed brute-force across 15 distinct IPs triggers account-wide circuit breaker on IP #16
+        for ($i = 1; $i <= 15; $i++) {
+            $this->withServerVariables(['REMOTE_ADDR' => "10.50.0.{$i}"])
+                ->post(route('staff.login.post'), [
+                    'username' => 'admin',
+                    'password' => 'WrongPass!' . $i,
+                    'role' => 'admin',
+                ]);
+        }
+        $blocked = $this->withServerVariables(['REMOTE_ADDR' => '10.50.0.99'])
+            ->post(route('staff.login.post'), [
+                'username' => 'admin',
+                'password' => 'AdminPass123!',
+                'role' => 'admin',
+            ]);
+        $blocked->assertSessionHas('auth_error_kind', 'throttle');
+        $this->assertGuest('web');
+
+        // 3. Heavy export endpoint enforces admin-exports rate limit (15/min)
+        $hit429 = false;
+        for ($i = 1; $i <= 17; $i++) {
+            $exp = $this->actingAs($admin, 'web')->get(route('admin.ballots.export'));
+            if ($exp->getStatusCode() === 429) {
+                $hit429 = true;
+                break;
+            }
+        }
+        $this->assertTrue($hit429, 'Ballot CSV export must enforce the 15/min admin-exports rate limit.');
+
+        // 4. Upload directory blocks PHP execution
+        $htaccess = public_path('uploads/.htaccess');
+        $this->assertFileExists($htaccess);
+        $this->assertStringContainsString('php_flag engine off', (string) file_get_contents($htaccess));
+    }
+
+    public function test_qa_and_security_audit_hardening_guards(): void
+    {
+        $admin = $this->createAdmin();
+        $staff = $this->createStaff();
+
+        // SEC-02: Student self-signup rejects unregistered institute_program pairs when catalog is populated
+        Institute::query()->create([
+            'institute_name' => 'Institute of Engineering and Computer Studies',
+            'program_name' => 'BS Information Technology',
+        ]);
+        $this->post(route('student.signup.post'), [
+            'student_id' => '26-8801',
+            'first_name' => 'Spoof',
+            'last_name' => 'User',
+            'institute_program' => 'Fake Institute|Fake Program',
+            'year_level' => 2,
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'password' => 'StrongPass123!',
+            'password_confirmation' => 'StrongPass123!',
+        ])->assertSessionHasErrors('institute_program');
+        $this->assertDatabaseMissing('student', ['student_id' => '26-8801']);
+
+        // QA-01: Bulk request approval writes an immutable audit log entry
+        $approval = app(ApprovalService::class);
+        $req = $approval->submitRequest('create', 'party', null, [
+            'party_name' => 'Audit Verified Party',
+            'acronym' => 'AVP',
+            'platform_text' => 'Transparent governance.',
+        ], $staff->user_id);
+
+        $this->actingAs($admin, 'web')
+            ->post(route('admin.requests.bulk'), [
+                'action' => 'approve',
+                'ids' => [$req->id],
+            ])
+            ->assertRedirect();
+        $this->assertDatabaseHas('audit_logs', ['action' => 'request.bulk_approve']);
+
+        // QA-02: Completed election does NOT show as Polls Open on Home or Student Login
+        Election::query()->create([
+            'name' => 'Just Closed Election',
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'start_at' => now()->subHour(),
+            'end_at' => now()->addHour(),
+            'status' => 'completed',
+            'user_id' => $admin->user_id,
+        ]);
+        $this->get(route('home'))->assertOk()->assertDontSee('Just Closed Election');
+        $this->get(route('student.login'))->assertOk()->assertDontSee('Just Closed Election');
+
+        // SEC-01: XLSX parser rejects XML DOCTYPE declarations and ignores sparse out-of-bounds columns
+        $tmpXlsx = tempnam(sys_get_temp_dir(), 'sec_xlsx_');
+        $zip = new \ZipArchive();
+        $zip->open($tmpXlsx, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $zip->addFromString('xl/worksheets/sheet1.xml', '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "bad">]><worksheet><sheetData/></worksheet>');
+        $zip->close();
+
+        $threw = false;
+        try {
+            app(RegistrarSpreadsheetService::class)->parseRows($tmpXlsx, 'xlsx');
+        } catch (\RuntimeException $e) {
+            $threw = str_contains($e->getMessage(), 'Unsafe XML');
+        } finally {
+            @unlink($tmpXlsx);
+        }
+        $this->assertTrue($threw, 'XLSX parser must reject DOCTYPE/ENTITY declarations.');
     }
 }

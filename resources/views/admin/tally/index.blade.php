@@ -19,12 +19,13 @@
     @if ($election)
       <button type="button" class="btn btn-secondary" id="refreshBtn">Refresh Now</button>
       @if ($electionStatus === 'completed' && !empty($tally['winners']))
-        <button type="button" class="btn btn-primary" onclick="window.print()">Print Official Canvass</button>
+        <button type="button" class="btn btn-primary" data-print-btn>Print Official Canvass</button>
       @endif
     @endif
   </form>
 
   @if ($election)
+    <div data-tally-live="{{ route('admin.tally.live', ['election_id' => $election->election_id]) }}">
     <div class="stat-strip">
       <div class="stat-tile">
         <div class="stat-label">Ballots Cast</div>
@@ -86,7 +87,7 @@
             <div style="padding:11px 0; border-top:1px solid var(--cpsc-divider);">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
                 <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-                  <img src="{{ $c['photo_url'] }}" alt="{{ $c['candidate_name'] }}" class="avatar avatar-sm" width="40" height="40" onerror="this.src='{{ asset('uploads/default.png') }}'">
+                  <img src="{{ $c['photo_url'] }}" alt="{{ $c['candidate_name'] }}" class="avatar avatar-sm" width="40" height="40" data-fallback-src="{{ asset('uploads/default.png') }}">
                   <div style="min-width:0;">
                     <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
                       <strong>{{ $c['candidate_name'] }}</strong>
@@ -127,59 +128,7 @@
         </div>
       @endif
     </section>
-
-    <script>
-      (function () {
-        const endpoint = @json(route('admin.tally.live', ['election_id' => $election->election_id]));
-        const autoBox = document.getElementById('autoRefresh');
-        const refreshBtn = document.getElementById('refreshBtn');
-        const lastSynced = document.getElementById('lastSynced');
-        let timer = null;
-
-        async function refreshTally() {
-          if (refreshBtn) {
-            refreshBtn.disabled = true;
-            refreshBtn.textContent = 'Refreshing...';
-          }
-          try {
-            const res = await fetch(endpoint, { headers: { 'Accept': 'application/json' } });
-            if (!res.ok) return;
-            const data = await res.json();
-            if (!data.success) return;
-            document.getElementById('totalVotes').textContent = data.total_votes;
-            document.getElementById('voterTurnout').textContent = data.voter_turnout + '%';
-            if (lastSynced) lastSynced.textContent = 'Synced ' + new Date().toLocaleTimeString();
-            (data.tally || []).forEach(pos => {
-              (pos.candidates || []).forEach(c => {
-                const v = document.getElementById('votes_' + c.candidate_id);
-                const p = document.getElementById('pct_' + c.candidate_id);
-                const b = document.getElementById('bar_' + c.candidate_id);
-                if (v) v.textContent = c.vote_count + ' votes';
-                if (p) p.textContent = c.percentage + '%';
-                if (b) b.style.width = c.percentage + '%';
-              });
-            });
-          } catch (e) {}
-          finally {
-            if (refreshBtn) {
-              refreshBtn.disabled = false;
-              refreshBtn.textContent = 'Refresh Now';
-            }
-          }
-        }
-
-        function syncTimer() {
-          if (timer) clearInterval(timer);
-          if (autoBox && autoBox.checked) {
-            timer = setInterval(refreshTally, 10000);
-          }
-        }
-
-        if (refreshBtn) refreshBtn.addEventListener('click', refreshTally);
-        if (autoBox) autoBox.addEventListener('change', syncTimer);
-        syncTimer();
-      })();
-    </script>
+    </div>
   @else
     <div class="alert alert-info">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
