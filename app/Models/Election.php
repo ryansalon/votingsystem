@@ -33,6 +33,9 @@ class Election extends Model
 
     public function computedStatus(?Carbon $now = null): string
     {
+        if (strtolower((string) $this->status) === 'completed') {
+            return 'completed';
+        }
         $now = $now ?? now();
         if ($now->betweenIncluded($this->start_at, $this->end_at)) {
             return 'active';

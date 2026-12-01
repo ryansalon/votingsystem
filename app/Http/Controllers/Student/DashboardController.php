@@ -85,7 +85,10 @@ class DashboardController extends Controller
         $completedElections = Election::query()
             ->where('school_year', $student->school_year)
             ->where('semester', $student->semester)
-            ->where('end_at', '<', now())
+            ->where(function ($q) {
+                $q->where('status', 'completed')
+                    ->orWhere('end_at', '<', now());
+            })
             ->orderByDesc('end_at')
             ->get();
 
@@ -113,6 +116,7 @@ class DashboardController extends Controller
         $activeElections = Election::query()
             ->where('school_year', $student->school_year)
             ->where('semester', $student->semester)
+            ->where('status', '!=', 'completed')
             ->where('start_at', '<=', $now)
             ->where('end_at', '>=', $now)
             ->orderBy('start_at')

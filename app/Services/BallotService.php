@@ -20,6 +20,24 @@ class BallotService
     public const CAMPUS_WIDE_POSITIONS = ['president', 'vice president'];
     public const INSTITUTE_POSITIONS = ['senator', 'governor', 'vice governor'];
 
+    public static function isInstitutePosition(string $positionName): bool
+    {
+        return in_array(strtolower(trim($positionName)), self::INSTITUTE_POSITIONS, true);
+    }
+
+    public static function isCandidateEligibleForStudent(Candidate $cand, string $studentInstitute): bool
+    {
+        $posName = strtolower(trim((string) ($cand->position?->position_name ?? '')));
+        if ($posName === '') {
+            return false;
+        }
+        if (self::isInstitutePosition($posName)) {
+            return ($cand->student?->institute_name ?? '') === $studentInstitute;
+        }
+        // Any non-institute position (President, Vice President, Secretary, Treasurer, Auditor, etc.) is campus-wide
+        return true;
+    }
+
     /**
      * Generate a non-deterministic HMAC-SHA256 digest with zero voter identity inputs.
      */
@@ -84,16 +102,7 @@ class BallotService
                 ->where('election_id', $electionId)
                 ->where('approved', true)
                 ->get()
-                ->filter(function (Candidate $cand) use ($studentInstitute): bool {
-                    $posName = strtolower(trim((string)($cand->position?->position_name ?? '')));
-                    if (in_array($posName, self::CAMPUS_WIDE_POSITIONS, true)) {
-                        return true;
-                    }
-                    if (in_array($posName, self::INSTITUTE_POSITIONS, true)) {
-                        return ($cand->student?->institute_name ?? '') === $studentInstitute;
-                    }
-                    return false;
-                })
+                ->filter(fn (Candidate $cand): bool => self::isCandidateEligibleForStudent($cand, $studentInstitute))
                 ->sortBy([
                     fn (Candidate $c) => Position::priority((string)($c->position?->position_name ?? '')),
                     fn (Candidate $c) => strtolower((string)($c->position?->position_name ?? '')),
@@ -169,7 +178,7 @@ class BallotService
             return ['ok' => false, 'error' => 'You cannot submit a ballot for an election outside your registered school year and semester.'];
         }
 
-        if (!$now->betweenIncluded($election->start_at, $election->end_at)) {
+        if ($election->computedStatus($now) !== 'active') {
             return ['ok' => false, 'error' => 'This election is not currently open for voting.'];
         }
 
@@ -188,14 +197,7 @@ class BallotService
                 return ['ok' => false, 'error' => 'Invalid or ineligible candidate detected. Your ballot was not submitted.'];
             }
 
-            $posName = strtolower(trim($cand->position->position_name));
-            $isEligible = in_array($posName, self::CAMPUS_WIDE_POSITIONS, true)
-                || (
-                    in_array($posName, self::INSTITUTE_POSITIONS, true)
-                    && $cand->student->institute_name === $student->institute_name
-                );
-
-            if (!$isEligible) {
+            if (!self::isCandidateEligibleForStudent($cand, (string) $student->institute_name)) {
                 return ['ok' => false, 'error' => 'You are not eligible to vote for a candidate outside your institute.'];
             }
 
