@@ -88,6 +88,10 @@ class StudentAuthController extends Controller
                 ->withErrors(['student_id' => 'Your student account is inactive. Contact the CPSC CSG office for assistance.']);
         }
 
+        // Clear any leftover official session on shared campus PCs before logging student in
+        if (Auth::guard('web')->check()) {
+            Auth::guard('web')->logout();
+        }
         Auth::guard('student')->login($student);
         $request->session()->regenerate();
 

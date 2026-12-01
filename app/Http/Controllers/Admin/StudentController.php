@@ -98,13 +98,18 @@ class StudentController extends Controller
         ]);
 
         [$instituteName, $programName] = array_pad(explode('|', $validated['institute_program'], 2), 2, '');
+        $instituteName = trim($instituteName);
+        $programName = trim($programName);
+        if (!$this->isValidInstituteProgram($instituteName, $programName)) {
+            return back()->withInput()->withErrors(['institute_program' => 'Selected institute and program are not registered in the CPSC catalog.']);
+        }
         $data = [
             'student_id' => $validated['student_id'],
             'first_name' => $validated['first_name'],
             'middle_name' => $validated['middle_name'] ?? '',
             'last_name' => $validated['last_name'],
-            'institute_name' => trim($instituteName),
-            'program_name' => trim($programName),
+            'institute_name' => $instituteName,
+            'program_name' => $programName,
             'year_level' => $validated['year_level'],
             'school_year' => $validated['school_year'],
             'semester' => $validated['semester'],
@@ -150,12 +155,17 @@ class StudentController extends Controller
         ]);
 
         [$instituteName, $programName] = array_pad(explode('|', $validated['institute_program'], 2), 2, '');
+        $instituteName = trim($instituteName);
+        $programName = trim($programName);
+        if (!$this->isValidInstituteProgram($instituteName, $programName)) {
+            return back()->withInput()->withErrors(['institute_program' => 'Selected institute and program are not registered in the CPSC catalog.']);
+        }
         $data = [
             'first_name' => $validated['first_name'],
             'middle_name' => $validated['middle_name'] ?? '',
             'last_name' => $validated['last_name'],
-            'institute_name' => trim($instituteName),
-            'program_name' => trim($programName),
+            'institute_name' => $instituteName,
+            'program_name' => $programName,
             'year_level' => $validated['year_level'],
             'school_year' => $validated['school_year'],
             'semester' => $validated['semester'],
@@ -510,6 +520,20 @@ class StudentController extends Controller
         $audit->log('student.deleted', 'student', $sid, ['name' => $name], $request);
 
         return redirect()->route('admin.students.index')->with('status', "Student {$name} deleted.");
+    }
+
+    private function isValidInstituteProgram(string $instituteName, string $programName): bool
+    {
+        if ($instituteName === '' || $programName === '') {
+            return false;
+        }
+        if (!Institute::query()->exists()) {
+            return true;
+        }
+        return Institute::query()
+            ->where('institute_name', $instituteName)
+            ->where('program_name', $programName)
+            ->exists();
     }
 
     private function clearCountCaches(): void

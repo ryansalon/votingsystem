@@ -113,6 +113,12 @@
             <div class="tally-bar"><span style="width: {{ min(100, $liveTally['voter_turnout']) }}%;"></span></div>
           </div>
 
+          @if (!empty($liveTally['tallies_sealed']))
+            <div class="alert alert-info alert-flush" role="status">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <div class="alert-body">Live candidate rankings are sealed for staff while polls are open. Turnout updates in real time.</div>
+            </div>
+          @else
           @forelse ($liveTally['vote_tally'] as $pos)
             @php $leader = $pos['candidates'][0] ?? null; @endphp
             <div class="list-row">
@@ -142,6 +148,7 @@
           @empty
             <p class="panel-empty">No approved candidates yet for this election.</p>
           @endforelse
+          @endif
         </section>
       @else
         <section class="panel">

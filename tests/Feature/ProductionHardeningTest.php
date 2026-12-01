@@ -592,4 +592,102 @@ class ProductionHardeningTest extends TestCase
         }
         $this->assertTrue($threw, 'XLSX parser must reject DOCTYPE/ENTITY declarations.');
     }
+
+    public function test_intensive_pentest_remediations_dashboard_seal_election_delete_and_cross_guard_logout(): void
+    {
+        $admin = $this->createAdmin();
+        $staff = $this->createStaff();
+
+        Institute::query()->create([
+            'institute_name' => 'Institute of Engineering and Computer Studies',
+            'program_name' => 'BS Information Technology',
+        ]);
+
+        $election = Election::query()->create([
+            'name' => 'Pentest Sealed Election',
+            'school_year' => '2026-2027',
+            'semester' => '1st',
+            'start_at' => now()->subHour(),
+            'end_at' => now()->addHours(2),
+            'show_live_tally' => false,
+            'user_id' => $admin->user_id,
+        ]);
+
+        $posPres = Position::query()->create(['position_name' => 'President']);
+        $candStudent = $this->createStudent('26-9101');
+        $cand = Candidate::query()->create([
+            'student_id' => $candStudent->student_id,
+            'election_id' => $election->election_id,
+            'position_id' => $posPres->position_id,
+            'approved' => true,
+        ]);
+
+        $ballot = Ballot::query()->create([
+            'election_id' => $election->election_id,
+            'submitted_at' => now(),
+            'signature_hash' => hash('sha256', 'pentest-b1'),
+            'receipt_code' => 'PENTEST00001',
+        ]);
+        Vote::query()->create([
+            'ballot_id' => $ballot->ballot_id,
+            'position_id' => $posPres->position_id,
+            'candidate_id' => $cand->candidate_id,
+            'cast_at' => now(),
+        ]);
+
+        // PENTEST-01: Staff Dashboard seals candidate rankings while show_live_tally=false
+        $this->actingAs($staff, 'web')
+            ->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertSee('Live candidate rankings are sealed for staff while polls are open')
+            ->assertDontSee('Student 26-9101');
+
+        // Admin Dashboard still sees live candidate leader
+        $this->actingAs($admin, 'web')
+            ->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertSee('Student 26-9101');
+
+        // PENTEST-02: ApprovalService blocks deleting an election that has candidates or ballots
+        $approval = app(ApprovalService::class);
+        $delReq = $approval->submitRequest('delete', 'election', $election->election_id, ['name' => $election->name], $staff->user_id);
+        $delRes = $approval->approveRequest($delReq->id, $admin->user_id);
+        $this->assertFalse($delRes['ok']);
+        $this->assertDatabaseHas('election', ['election_id' => $election->election_id]);
+        $this->assertDatabaseHas('ballot', ['ballot_id' => $ballot->ballot_id]);
+
+        // PENTEST-04: Admin StudentController::store rejects unregistered institute_program pairs
+        $this->actingAs($admin, 'web')
+            ->post(route('admin.students.store'), [
+                'student_id' => '26-9102',
+                'first_name' => 'Fake',
+                'last_name' => 'Inst',
+                'institute_program' => 'Unknown Institute|Unknown Program',
+                'year_level' => 2,
+                'school_year' => '2026-2027',
+                'semester' => '1st',
+                'password' => 'StrongPass123!',
+            ])
+            ->assertSessionHasErrors('institute_program');
+        $this->assertDatabaseMissing('student', ['student_id' => '26-9102']);
+
+        // PENTEST-03: Student login on shared PC logs out any active web (admin/staff) guard session
+        $this->actingAs($admin, 'web')
+            ->post(route('student.login.post'), [
+                'student_id' => $candStudent->student_id,
+                'password' => 'VoterPass2026!',
+            ])
+            ->assertRedirect(route('student.dashboard'));
+        $this->assertAuthenticatedAs($candStudent, 'student');
+        $this->assertGuest('web');
+
+        // Official login logs out any active student guard session
+        $this->post(route('staff.login.post'), [
+            'username' => 'admin',
+            'password' => 'AdminPass123!',
+            'role' => 'admin',
+        ])->assertRedirect(route('admin.dashboard'));
+        $this->assertAuthenticatedAs($admin, 'web');
+        $this->assertGuest('student');
+    }
 }

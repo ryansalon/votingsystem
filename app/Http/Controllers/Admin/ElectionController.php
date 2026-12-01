@@ -168,8 +168,8 @@ class ElectionController extends Controller
 
         DB::transaction(function () use ($election, $eid): void {
             $ballotIds = Ballot::query()->where('election_id', $eid)->pluck('ballot_id');
-            if ($ballotIds->isNotEmpty()) {
-                Vote::query()->whereIn('ballot_id', $ballotIds)->delete();
+            foreach ($ballotIds->chunk(500) as $chunk) {
+                Vote::query()->whereIn('ballot_id', $chunk)->delete();
             }
             Ballot::query()->where('election_id', $eid)->delete();
             VoterParticipation::query()->where('election_id', $eid)->delete();
