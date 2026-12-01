@@ -30,7 +30,11 @@ class DashboardController extends Controller
                 'pending_students' => Student::query()->where('status', 'pending')->count(),
                 'candidates' => Candidate::query()->count(),
                 'positions' => Position::query()->count(),
-                'active_elections' => Election::query()->where('start_at', '<=', $now)->where('end_at', '>=', $now)->count(),
+                'active_elections' => Election::query()
+                    ->where('status', '!=', 'completed')
+                    ->where('start_at', '<=', $now)
+                    ->where('end_at', '>=', $now)
+                    ->count(),
                 'institutes' => Institute::query()->distinct()->count('institute_name'),
                 'parties' => Party::query()->count(),
                 'ballots' => Ballot::query()->count(),
@@ -39,12 +43,14 @@ class DashboardController extends Controller
         });
 
         $activeElection = Election::query()
+            ->where('status', '!=', 'completed')
             ->where('start_at', '<=', $now)
             ->where('end_at', '>=', $now)
             ->orderBy('start_at')
             ->first();
 
-        $liveTally = $activeElection ? $tallyService->getElectionTally($activeElection->election_id) : null;
+        $sealLiveTally = $activeElection !== null && $user->isStaff() && !$activeElection->show_live_tally;
+        $liveTally = $activeElection ? $tallyService->getElectionTally($activeElection->election_id, $sealLiveTally) : null;
 
         $approvalHistory = PendingRequest::query()
             ->with(['requester', 'approver'])

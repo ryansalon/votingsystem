@@ -68,6 +68,10 @@ class StaffAdminAuthController extends Controller
 
         RateLimiter::clear($key);
         RateLimiter::clear($acctKey);
+        // Clear any leftover student session on shared campus PCs before logging official in
+        if (Auth::guard('student')->check()) {
+            Auth::guard('student')->logout();
+        }
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
 

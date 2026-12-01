@@ -149,6 +149,13 @@ class ApprovalService
                         ) {
                             return ['ok' => false, 'error' => 'Cannot delete a position while candidates or cast votes are linked to it.'];
                         }
+                    } elseif ($table === 'election') {
+                        if (
+                            Candidate::query()->where('election_id', $targetId)->exists()
+                            || Ballot::query()->where('election_id', $targetId)->exists()
+                        ) {
+                            return ['ok' => false, 'error' => 'Cannot delete an election with filed candidates or cast ballots via approval queue. An administrator must use Force Delete on the Elections page.'];
+                        }
                     }
                     DB::table($table)->where($pk, $targetId)->delete();
                 }
