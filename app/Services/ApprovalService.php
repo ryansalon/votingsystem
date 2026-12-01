@@ -142,6 +142,13 @@ class ApprovalService
                         ) {
                             return ['ok' => false, 'error' => 'Cannot delete a student who has already voted or is a candidate in an election with cast ballots.'];
                         }
+                    } elseif ($table === 'positions') {
+                        if (
+                            Candidate::query()->where('position_id', $targetId)->exists()
+                            || Vote::query()->where('position_id', $targetId)->exists()
+                        ) {
+                            return ['ok' => false, 'error' => 'Cannot delete a position while candidates or cast votes are linked to it.'];
+                        }
                     }
                     DB::table($table)->where($pk, $targetId)->delete();
                 }
