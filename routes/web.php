@@ -21,25 +21,29 @@ use App\Http\Controllers\Student\BallotController;
 use App\Http\Controllers\Student\DashboardController as StudentDashboardController;
 use Illuminate\Support\Facades\Route;
 
-// Public & Auth
-Route::get('/', [HomeController::class, 'index'])->name('home');
-Route::get('/forgot-password', [HomeController::class, 'forgotPassword'])->name('password.help');
-Route::get('/verify-receipt', [ReceiptVerificationController::class, 'show'])->name('receipt.verify');
+// Public & Auth (protected against automated HTTP floods via web-public limiter)
+Route::middleware('throttle:web-public')->group(function () {
+    Route::get('/', [HomeController::class, 'index'])->name('home');
+    Route::get('/forgot-password', [HomeController::class, 'forgotPassword'])->name('password.help');
+    Route::get('/student/login', [StudentAuthController::class, 'showLogin'])->name('student.login');
+    Route::get('/student/signup', [StudentAuthController::class, 'showSignup'])->name('student.signup');
+    Route::get('/staff/login', [StaffAdminAuthController::class, 'showLogin'])->name('staff.login');
+});
+
+Route::get('/verify-receipt', [ReceiptVerificationController::class, 'show'])
+    ->middleware('throttle:receipt-verify')
+    ->name('receipt.verify');
 Route::post('/verify-receipt', [ReceiptVerificationController::class, 'check'])
     ->middleware('throttle:receipt-verify')
     ->name('receipt.verify.check');
-
-Route::get('/student/login', [StudentAuthController::class, 'showLogin'])->name('student.login');
 Route::post('/student/login', [StudentAuthController::class, 'login'])
     ->middleware('throttle:student-login')
     ->name('student.login.post');
-Route::get('/student/signup', [StudentAuthController::class, 'showSignup'])->name('student.signup');
 Route::post('/student/signup', [StudentAuthController::class, 'signup'])
     ->middleware('throttle:student-signup')
     ->name('student.signup.post');
 Route::post('/student/logout', [StudentAuthController::class, 'logout'])->name('student.logout');
 
-Route::get('/staff/login', [StaffAdminAuthController::class, 'showLogin'])->name('staff.login');
 Route::post('/staff/login', [StaffAdminAuthController::class, 'login'])
     ->middleware('throttle:staff-login')
     ->name('staff.login.post');
@@ -64,7 +68,7 @@ Route::middleware('student.auth')->prefix('student')->name('student.')->group(fu
 });
 
 // Admin & Staff Portal
-Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(function () {
+Route::middleware(['role:admin,staff', 'throttle:admin-console'])->prefix('admin')->name('admin.')->group(function () {
     Route::get('/', [AdminDashboardController::class, 'index'])->name('dashboard');
 
     Route::get('/account/password', [AccountPasswordController::class, 'showOfficial'])->name('password.edit');
@@ -79,7 +83,7 @@ Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(fu
         ->middleware('role:admin')
         ->name('students.bulk-approve');
     Route::post('/students/import', [AdminStudentController::class, 'importCsv'])
-        ->middleware('role:admin')
+        ->middleware(['role:admin', 'throttle:admin-exports'])
         ->name('students.import');
     Route::get('/students/import-template', [AdminStudentController::class, 'importTemplate'])
         ->middleware('role:admin')
@@ -128,11 +132,17 @@ Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(fu
 
     // Positions & Institutes
     Route::get('/positions', [PositionController::class, 'index'])->name('positions.index');
+    Route::post('/positions', [PositionController::class, 'store'])->name('positions.store');
+    Route::get('/positions/{position}/edit', [PositionController::class, 'edit'])->name('positions.edit');
+    Route::put('/positions/{position}', [PositionController::class, 'update'])->name('positions.update');
+    Route::delete('/positions/{position}', [PositionController::class, 'destroy'])->name('positions.destroy');
     Route::get('/institutes', [InstituteController::class, 'index'])->name('institutes.index');
 
     // Ballots (anonymized) & Tally
     Route::get('/ballots', [BallotRecordController::class, 'index'])->name('ballots.index');
-    Route::get('/ballots/export', [BallotRecordController::class, 'exportCsv'])->name('ballots.export');
+    Route::get('/ballots/export', [BallotRecordController::class, 'exportCsv'])
+        ->middleware('throttle:admin-exports')
+        ->name('ballots.export');
     Route::get('/tally', [TallyController::class, 'index'])->name('tally.index');
     Route::get('/tally/live', [TallyController::class, 'live'])
         ->middleware('throttle:tally-live')
@@ -152,6 +162,8 @@ Route::middleware('role:admin,staff')->prefix('admin')->name('admin.')->group(fu
         Route::post('/requests/bulk', [PendingRequestController::class, 'bulk'])->name('requests.bulk');
 
         Route::get('/audit-logs', [AuditLogController::class, 'index'])->name('audit.index');
-        Route::get('/audit-logs/export', [AuditLogController::class, 'exportCsv'])->name('audit.export');
+        Route::get('/audit-logs/export', [AuditLogController::class, 'exportCsv'])
+            ->middleware('throttle:admin-exports')
+            ->name('audit.export');
     });
 });

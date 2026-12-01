@@ -24,6 +24,7 @@ class StudentAuthController extends Controller
         }
 
         $activeElections = Election::query()
+            ->where('status', '!=', 'completed')
             ->where('start_at', '<=', now())
             ->where('end_at', '>=', now())
             ->orderBy('end_at')
@@ -41,8 +42,15 @@ class StudentAuthController extends Controller
 
         $studentId = trim($validated['student_id']);
         $key = 'student-login:' . strtolower($studentId) . '|' . $request->ip();
-        if (RateLimiter::tooManyAttempts($key, 5)) {
-            $mins = max(1, (int)ceil(RateLimiter::availableIn($key) / 60));
+        $acctKey = 'student-login-acct:' . strtolower($studentId);
+        $ipTripped = RateLimiter::tooManyAttempts($key, 5);
+        $acctTripped = RateLimiter::tooManyAttempts($acctKey, 20);
+        if ($ipTripped || $acctTripped) {
+            $waitSec = max(
+                $ipTripped ? RateLimiter::availableIn($key) : 0,
+                $acctTripped ? RateLimiter::availableIn($acctKey) : 0
+            );
+            $mins = max(1, (int)ceil($waitSec / 60));
             return back()
                 ->withInput(['student_id' => $studentId])
                 ->with('auth_error_kind', 'throttle')
@@ -56,6 +64,7 @@ class StudentAuthController extends Controller
 
         if (!$student || !$passwordMatches) {
             RateLimiter::hit($key, 600);
+            RateLimiter::hit($acctKey, 900);
             return back()
                 ->withInput(['student_id' => $studentId])
                 ->with('auth_error_kind', 'credentials')
@@ -63,6 +72,7 @@ class StudentAuthController extends Controller
         }
 
         RateLimiter::clear($key);
+        RateLimiter::clear($acctKey);
 
         if ($student->status === 'pending') {
             return back()
@@ -136,6 +146,16 @@ class StudentAuthController extends Controller
 
         if ($instituteName === '' || $programName === '') {
             return back()->withInput()->withErrors(['institute_program' => 'Please select a valid institute and program.']);
+        }
+
+        if (
+            Institute::query()->exists()
+            && !Institute::query()
+                ->where('institute_name', $instituteName)
+                ->where('program_name', $programName)
+                ->exists()
+        ) {
+            return back()->withInput()->withErrors(['institute_program' => 'Selected institute and program are not registered in the CPSC catalog.']);
         }
 
         Student::query()->create([

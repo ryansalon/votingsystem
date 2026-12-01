@@ -152,7 +152,7 @@
       <form id="bulkApproveForm" method="POST" action="{{ route('admin.students.bulk-approve') }}" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
         @csrf
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.86rem; cursor:pointer;">
-          <input type="checkbox" id="selectAllPending">
+          <input type="checkbox" id="selectAllPending" data-select-all=".pending-check">
           Select all pending on this page
         </label>
         <button type="submit" class="btn btn-primary btn-sm">Approve Selected Pending</button>
@@ -210,7 +210,7 @@
                     </form>
                   @endif
                   <a href="{{ route('admin.students.edit', $s) }}" class="btn btn-secondary btn-sm">Edit</a>
-                  <form method="POST" action="{{ route('admin.students.destroy', $s) }}" onsubmit="return confirm('Delete student {{ $s->student_id }}?');">
+                  <form method="POST" action="{{ route('admin.students.destroy', $s) }}" data-confirm="Delete student {{ $s->student_id }}?">
                     @csrf
                     @method('DELETE')
                     <button type="submit" class="btn btn-danger btn-sm">Delete</button>
@@ -239,16 +239,4 @@
       </div>
     @endif
   </section>
-
-  @if ($authUser->isAdmin() && $pendingCount > 0)
-    <script>
-      (function () {
-        const master = document.getElementById('selectAllPending');
-        if (!master) return;
-        master.addEventListener('change', () => {
-          document.querySelectorAll('.pending-check').forEach(cb => { cb.checked = master.checked; });
-        });
-      })();
-    </script>
-  @endif
 @endsection

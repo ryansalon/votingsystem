@@ -12,7 +12,7 @@
       <div>
         <strong>Cannot delete "{{ $fd['name'] }}":</strong> It has {{ $fd['candidates'] }} candidate(s) and {{ $fd['ballots'] }} ballot(s).
       </div>
-      <form method="POST" action="{{ route('admin.elections.force', $fd['id']) }}" onsubmit="return confirm('Permanently delete ALL votes, ballots, candidates, and this election? This cannot be undone.');">
+      <form method="POST" action="{{ route('admin.elections.force', $fd['id']) }}" data-confirm="Permanently delete ALL votes, ballots, candidates, and this election? This cannot be undone.">
         @csrf
         @method('DELETE')
         <button type="submit" class="btn btn-danger btn-sm">Force Delete Everything</button>
@@ -104,18 +104,18 @@
                 <div style="display:flex; gap:6px; flex-wrap:wrap;">
                   <a href="{{ route('admin.elections.edit', $e) }}" class="btn btn-secondary btn-sm">Edit</a>
                   @if ($authUser->isAdmin() && $st === 'upcoming')
-                    <form method="POST" action="{{ route('admin.elections.start', $e) }}" onsubmit="return confirm('Start this election immediately?');">
+                    <form method="POST" action="{{ route('admin.elections.start', $e) }}" data-confirm="Start this election immediately?">
                       @csrf
                       <button type="submit" class="btn btn-primary btn-sm">Start Now</button>
                     </form>
                   @endif
                   @if ($authUser->isAdmin() && $st === 'active')
-                    <form method="POST" action="{{ route('admin.elections.end', $e) }}" onsubmit="return confirm('Close this election immediately?');">
+                    <form method="POST" action="{{ route('admin.elections.end', $e) }}" data-confirm="Close this election immediately?">
                       @csrf
                       <button type="submit" class="btn btn-gold btn-sm">End Now</button>
                     </form>
                   @endif
-                  <form method="POST" action="{{ route('admin.elections.destroy', $e) }}" onsubmit="return confirm('Delete this election?');">
+                  <form method="POST" action="{{ route('admin.elections.destroy', $e) }}" data-confirm="Delete this election?">
                     @csrf
                     @method('DELETE')
                     <button type="submit" class="btn btn-danger btn-sm">Delete</button>

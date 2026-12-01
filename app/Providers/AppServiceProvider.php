@@ -71,5 +71,22 @@ class AppServiceProvider extends ServiceProvider
             $actor = Auth::guard('web')->id() ?? $request->ip();
             return Limit::perMinute(60)->by('tally-live:' . $actor);
         });
+
+        // DDoS / automated HTTP flood guard for public pages (high ceiling for shared campus NAT)
+        RateLimiter::for('web-public', function (Request $request): Limit {
+            return Limit::perMinute(240)->by('web-public:' . $request->ip());
+        });
+
+        // Authenticated admin/staff console flood guard
+        RateLimiter::for('admin-console', function (Request $request): Limit {
+            $actor = Auth::guard('web')->id() ?? $request->ip();
+            return Limit::perMinute(120)->by('admin-console:' . $actor);
+        });
+
+        // Heavy CSV/Excel import & export rate limit to prevent CPU/DB exhaustion
+        RateLimiter::for('admin-exports', function (Request $request): Limit {
+            $actor = Auth::guard('web')->id() ?? $request->ip();
+            return Limit::perMinute(15)->by('admin-exports:' . $actor);
+        });
     }
 }

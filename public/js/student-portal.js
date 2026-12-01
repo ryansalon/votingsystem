@@ -10,6 +10,7 @@
     if (!sidebar || !backdrop) return;
     sidebar.classList.toggle('open', open);
     backdrop.classList.toggle('open', open);
+    document.body.style.overflow = open ? 'hidden' : '';
     if (menuBtn) {
       menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
@@ -25,11 +26,101 @@
       setDrawerOpen(false);
     });
   }
+  if (sidebar) {
+    sidebar.querySelectorAll('a.nav-link').forEach(function (link) {
+      link.addEventListener('click', function () {
+        if (window.innerWidth <= 900) {
+          setDrawerOpen(false);
+        }
+      });
+    });
+  }
+  window.addEventListener('resize', function () {
+    if (window.innerWidth > 900 && sidebar && sidebar.classList.contains('open')) {
+      setDrawerOpen(false);
+    }
+  });
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
       setDrawerOpen(false);
     }
   });
+
+  // 1b. Declarative form confirmation & select-all checkboxes (enables strict CSP script-src 'self')
+  document.querySelectorAll('form[data-confirm]').forEach(function (form) {
+    form.addEventListener('submit', function (event) {
+      var msg = form.getAttribute('data-confirm') || 'Are you sure?';
+      if (!window.confirm(msg)) {
+        event.preventDefault();
+      }
+    });
+  });
+
+  document.querySelectorAll('input[data-select-all]').forEach(function (master) {
+    var selector = master.getAttribute('data-select-all');
+    if (!selector) return;
+    master.addEventListener('change', function () {
+      document.querySelectorAll(selector).forEach(function (cb) {
+        cb.checked = master.checked;
+      });
+    });
+  });
+
+  // 1c. Admin Live Tally auto-refresh (strict CSP — no inline script)
+  var tallyRoot = document.querySelector('[data-tally-live]');
+  if (tallyRoot) {
+    var endpoint = tallyRoot.getAttribute('data-tally-live');
+    var autoBox = document.getElementById('autoRefresh');
+    var refreshBtn = document.getElementById('refreshBtn');
+    var lastSynced = document.getElementById('lastSynced');
+    var tallyTimer = null;
+
+    function refreshTally() {
+      if (!endpoint) return;
+      if (refreshBtn) {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = 'Refreshing...';
+      }
+      fetch(endpoint, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (data) {
+          if (!data || !data.success) return;
+          var tv = document.getElementById('totalVotes');
+          var vt = document.getElementById('voterTurnout');
+          if (tv) tv.textContent = data.total_votes;
+          if (vt) vt.textContent = data.voter_turnout + '%';
+          if (lastSynced) lastSynced.textContent = 'Synced ' + new Date().toLocaleTimeString();
+          (data.tally || []).forEach(function (pos) {
+            (pos.candidates || []).forEach(function (c) {
+              var v = document.getElementById('votes_' + c.candidate_id);
+              var p = document.getElementById('pct_' + c.candidate_id);
+              var b = document.getElementById('bar_' + c.candidate_id);
+              if (v) v.textContent = c.vote_count + ' votes';
+              if (p) p.textContent = c.percentage + '%';
+              if (b) b.style.width = c.percentage + '%';
+            });
+          });
+        })
+        .catch(function () {})
+        .finally(function () {
+          if (refreshBtn) {
+            refreshBtn.disabled = false;
+            refreshBtn.textContent = 'Refresh Now';
+          }
+        });
+    }
+
+    function syncTallyTimer() {
+      if (tallyTimer) clearInterval(tallyTimer);
+      if (autoBox && autoBox.checked) {
+        tallyTimer = setInterval(refreshTally, 10000);
+      }
+    }
+
+    if (refreshBtn) refreshBtn.addEventListener('click', refreshTally);
+    if (autoBox) autoBox.addEventListener('change', syncTallyTimer);
+    syncTallyTimer();
+  }
 
   // 2. Fallback image handling (avoids inline onerror attributes)
   document.querySelectorAll('img[data-fallback-src]').forEach(function (img) {
