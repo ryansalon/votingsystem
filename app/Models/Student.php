@@ -42,9 +42,9 @@ class Student extends Authenticatable
         return trim($this->first_name . ($mid !== '' ? ' ' . $mid : '') . ' ' . $this->last_name);
     }
 
-    public function ballots(): HasMany
+    public function participations(): HasMany
     {
-        return $this->hasMany(Ballot::class, 'student_id', 'student_id');
+        return $this->hasMany(VoterParticipation::class, 'student_id', 'student_id');
     }
 
     public function candidates(): HasMany

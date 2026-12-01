@@ -9,6 +9,8 @@ use ZipArchive;
 class RegistrarSpreadsheetService
 {
     private const MAX_XML_BYTES = 20_971_520; // 20 MB uncompressed guard against zip bombs
+    private const MAX_COLUMNS = 64;
+    private const MAX_ROWS = 10_000;
 
     private const HEADER_ALIASES = [
         'student_id' => ['student_id', 'studentid', 'student_no', 'student_number', 'id_number', 'id_no', 'stud_id', 'id'],
@@ -204,7 +206,11 @@ class RegistrarSpreadsheetService
 
         $rows = [];
         while (($row = fgetcsv($handle)) !== false) {
-            $rows[] = array_map(static fn ($v) => (string) ($v ?? ''), $row);
+            if (count($rows) >= self::MAX_ROWS) {
+                fclose($handle);
+                throw new RuntimeException('Uploaded spreadsheet exceeds the maximum safe row limit (' . self::MAX_ROWS . ' rows).');
+            }
+            $rows[] = array_map(static fn ($v) => (string) ($v ?? ''), array_slice($row, 0, self::MAX_COLUMNS));
         }
         fclose($handle);
 
@@ -241,6 +247,9 @@ class RegistrarSpreadsheetService
 
             $rows = [];
             foreach ($sheetData->row as $rowEl) {
+                if (count($rows) >= self::MAX_ROWS) {
+                    throw new RuntimeException('Excel worksheet exceeds the maximum safe row limit (' . self::MAX_ROWS . ' rows).');
+                }
                 $rowMap = [];
                 $maxCol = -1;
                 $fallbackCol = 0;
@@ -250,6 +259,9 @@ class RegistrarSpreadsheetService
                     $ref = (string) ($attrs['r'] ?? '');
                     $colIdx = $ref !== '' ? $this->cellRefToColumnIndex($ref) : $fallbackCol;
                     $fallbackCol = $colIdx + 1;
+                    if ($colIdx < 0 || $colIdx >= self::MAX_COLUMNS) {
+                        continue;
+                    }
                     if ($colIdx > $maxCol) {
                         $maxCol = $colIdx;
                     }
@@ -351,6 +363,10 @@ class RegistrarSpreadsheetService
 
     private function loadXml(string $raw): SimpleXMLElement
     {
+        if (preg_match('/<!(?:DOCTYPE|ENTITY)\b/i', $raw) === 1) {
+            throw new RuntimeException('Unsafe XML declaration rejected inside Excel workbook.');
+        }
+
         $prev = libxml_use_internal_errors(true);
         $xml = simplexml_load_string($raw, SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOCDATA);
         libxml_clear_errors();
